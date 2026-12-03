@@ -1,0 +1,23 @@
+# メモリを 3.5GiB まで少しずつ確保して持ち続ける Pod。
+# ノード(5GB)のメモリが足りなくなり、この Pod の一部が swap に押し出される様子を見る。
+apiVersion: v1
+kind: Pod
+metadata: {name: hog, namespace: swap-lab}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: app
+    image: python:3.12-slim
+    command: ["python3", "-u", "-c"]
+    args:
+    - |
+      import time
+      chunks = []
+      for i in range(1, 15):            # 256MiB ずつ、合計 3.5GiB
+          chunks.append(b"\x01" * (256 * 1024 * 1024))   # 中身を書くので実際にメモリを使う
+          print(f"{i*256} MiB 確保", flush=True)
+          time.sleep(2)
+      time.sleep(600)
+    resources:
+      requests: {memory: 1Gi}           # swap 上限はこの値に比例（約0.8GiB）
+      limits:   {memory: 4Gi}

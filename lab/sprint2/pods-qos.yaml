@@ -1,0 +1,41 @@
+# QoS クラスの違う3つの Pod。LimitedSwap では Burstable だけが swap を使える。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: swap-lab
+---
+# Guaranteed: request = limit → swap なし（常にメモリ上にいてほしいアプリ向け）
+apiVersion: v1
+kind: Pod
+metadata: {name: guaranteed, namespace: swap-lab}
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    command: ["sleep", "infinity"]
+    resources:
+      requests: {memory: 256Mi, cpu: 50m}
+      limits:   {memory: 256Mi, cpu: 50m}
+---
+# Burstable: request < limit → request に比例した swap が使える
+apiVersion: v1
+kind: Pod
+metadata: {name: burstable, namespace: swap-lab}
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    command: ["sleep", "infinity"]
+    resources:
+      requests: {memory: 512Mi}
+      limits:   {memory: 1Gi}
+---
+# BestEffort: request も limit もなし → swap なし（使う量が読めないため）
+apiVersion: v1
+kind: Pod
+metadata: {name: besteffort, namespace: swap-lab}
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    command: ["sleep", "infinity"]
