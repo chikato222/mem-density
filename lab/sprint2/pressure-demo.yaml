@@ -1,5 +1,5 @@
-# メモリを 3.5GiB まで少しずつ確保して持ち続ける Pod。
-# ノード(5GB)のメモリが足りなくなり、この Pod の一部が swap に押し出される様子を見る。
+# メモリを 7GiB まで少しずつ確保して持ち続ける Pod。
+# ノード(8GB)のメモリが足りなくなり、この Pod の一部が swap に押し出される様子を見る。
 apiVersion: v1
 kind: Pod
 metadata: {name: hog, namespace: swap-lab}
@@ -11,13 +11,18 @@ spec:
     command: ["python3", "-u", "-c"]
     args:
     - |
-      import time
+      import os, time
+      RANDOM = True   # True: 圧縮しにくい中身（現実に近い） / False: 圧縮しやすい中身
+      MiB = 1024 * 1024
       chunks = []
-      for i in range(1, 15):            # 256MiB ずつ、合計 3.5GiB
-          chunks.append(b"\x01" * (256 * 1024 * 1024))   # 中身を書くので実際にメモリを使う
+      for i in range(1, 29):            # 256MiB ずつ、合計 7GiB
+          if RANDOM:
+              chunks.append(os.urandom(MiB) * 256)   # 4KBページごとに見るとランダム
+          else:
+              chunks.append(b"\x01" * (256 * MiB))
           print(f"{i*256} MiB 確保", flush=True)
           time.sleep(2)
       time.sleep(600)
     resources:
-      requests: {memory: 1Gi}           # swap 上限はこの値に比例（約0.8GiB）
-      limits:   {memory: 4Gi}
+      requests: {memory: 2Gi}           # swap 上限はこの値に比例（2/8 × 4GiB ≈ 1GiB）
+      limits:   {memory: 8Gi}

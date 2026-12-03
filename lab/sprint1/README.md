@@ -1,5 +1,9 @@
 # スプリント1：実験用の箱（memlab）を作る
 
+> **【変更】実験環境は WSL2 からクラウドVM に移しました**（[ADR-0003](../../docs/adr/0003-move-to-cloud-vm.md)）。
+> VM の作り方は [lab/cloud/README.md](../cloud/README.md) を見てください。`check-env.sh` はそのまま使えます。
+> 以下の WSL2 の手順は記録として残しています。
+
 ## ゴール
 普段使いのUbuntuとは別に、**メモリ実験専用のUbuntu「memlab」**をWSL2に作ります。
 そこで、今後の実験に必要な4つの機能が使えるかを確かめます。

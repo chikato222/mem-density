@@ -1,0 +1,36 @@
+#cloud-config
+# memlab 用クラウドVM（Ubuntu 24.04）の初期設定。
+# Hetzner の「サーバー作成」画面の Cloud config 欄にこのファイルの中身を貼ると、
+# 起動時に自動で次のことをしてくれます。何度作り直しても同じ環境になります。
+#   1. 必要な道具を入れる（git, python3 など）
+#   2. 4GB の swap ファイルを作る
+#   3. zswap（swap の前にメモリ内で圧縮する仕組み）を有効にする（再起動後も有効）
+#   4. mem-density リポジトリを置く場所を用意する
+
+package_update: true
+packages:
+  - git
+  - python3
+  - curl
+  - jq
+  - stress-ng
+
+write_files:
+  # 再起動後も zswap が有効になるよう、カーネル起動オプションに追加する
+  - path: /etc/default/grub.d/99-memlab.cfg
+    content: |
+      GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT zswap.enabled=1 zswap.compressor=zstd"
+
+runcmd:
+  # --- swap ファイル（4GB）---
+  - fallocate -l 4G /swapfile
+  - chmod 600 /swapfile
+  - mkswap /swapfile
+  - swapon /swapfile
+  - echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  # --- zswap を今すぐ有効化（再起動を待たない）---
+  - echo zstd > /sys/module/zswap/parameters/compressor || true
+  - echo 1 > /sys/module/zswap/parameters/enabled
+  - update-grub
+  # --- 完了の目印 ---
+  - echo "memlab cloud-init done" > /root/memlab-ready

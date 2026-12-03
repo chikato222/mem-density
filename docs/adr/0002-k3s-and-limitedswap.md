@@ -5,7 +5,7 @@
 
 ## 背景
 製品の比較対象（ベースライン）は Kubernetes 標準の NodeSwap / LimitedSwap。
-これを memlab（WSL2、5GB）で再現できる、軽い Kubernetes が必要。
+これを memlab（クラウドVM、8GB。ADR-0003）で再現できる、軽い Kubernetes が必要。
 
 ## 決定
 - Kubernetes ディストリビューションは **k3s** の stable チャンネル（1.34 以上）を使う。
@@ -13,7 +13,7 @@
   `failSwapOn: false` と `memorySwap.swapBehavior: LimitedSwap` を書く。
 
 ## 理由
-- **k3s は1プロセスで動き、メモリ使用が小さい（1GB前後）。** 5GB の memlab でも Pod に使える量が残る。
+- **k3s は1プロセスで動き、メモリ使用が小さい（1GB前後）。** 8GB の memlab でも Pod に使える量が十分残る。
 - 本番でよく使われる kubeadm 構成より速く作り直せる。kubelet は同じものなので、swap の挙動は変わらない。
 - **drop-in なら k3s 標準設定を書き換えない。** 何を変えたかが1ファイルで分かり、消せば元に戻る。
   k3s の公式ドキュメントも、kubelet 設定の変更方法としてこれを推奨している（v1.32 以上）。
@@ -25,7 +25,7 @@
   → 私たちの製品が改善する対象。
 
 ## トレードオフ
-- WSL2 のカーネル・ディスク上の swap は、本番ノード（NVMe swap、zswap 有効）と性能が違う。
+- 共有 vCPU のクラウドVMは、本番ノード（専用 CPU、NVMe swap）と性能が違う。
   数字の絶対値ではなく、**同じ環境での前後比較**として扱う。
 
 ## 参考
