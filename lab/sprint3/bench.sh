@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# bench.sh — サンドボックス Pod を N 個動かし、負荷をかけながらノードの状態を測る。
+# 使い方:  bash bench.sh <Pod数> [測定秒数=60] [合計リクエスト/秒=20] [ラベル=なし]
+# 例:      bash bench.sh 10            # 10 Pod で60秒測る
+#          bash bench.sh 20 60 20 limitedswap
+# 結果は results/bench.jsonl に1行ずつ追記されます（あとで表にします）。
+set -eu
+N=${1:?Pod数を指定してください}; DUR=${2:-60}; RATE=${3:-20}; LABEL=${4:-}
+HERE=$(cd "$(dirname "$0")" && pwd); OUT="$HERE/results"; mkdir -p "$OUT"
+TMP=$(mktemp -d); trap 'kill $SAMPLER 2>/dev/null || true; rm -rf "$TMP"' EXIT
+
+echo "== 1. サンドボックス Pod を $N 個にする =="
+kubectl create namespace bench --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl -n bench create configmap sandbox-code --from-file="$HERE/sandbox_server.py" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl apply -f "$HERE/sandbox.yaml" >/dev/null
+kubectl -n bench scale deployment sandbox --replicas="$N" >/dev/null
+# 全部が準備完了になるまで最大5分待つ（メモリ不足で起動できない Pod があっても先へ進む）
+kubectl -n bench rollout status deployment sandbox --timeout=300s || echo "  （一部の Pod が準備完了になりませんでした）"
+
+echo "== 2. 落ち着くまで30秒待つ =="
+sleep 30
+
+echo "== 3. ${DUR}秒間 測定（${RATE} req/s） =="
+( while true; do python3 "$HERE/metrics.py"; sleep 5; done ) > "$TMP/metrics.jsonl" &
+SAMPLER=$!
+IPS=$(kubectl -n bench get pods -l app=sandbox -o json | python3 -c '
+import json,sys
+for p in json.load(sys.stdin)["items"]:
+    ok = any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[]))
+    if ok and p["status"].get("podIP"): print(p["status"]["podIP"])')
+[ -n "$IPS" ] || { echo "準備完了の Pod がありません"; exit 1; }
+python3 "$HERE/loadgen.py" "$DUR" "$RATE" $IPS > "$TMP/load.json"
+kill $SAMPLER 2>/dev/null || true
+
+echo "== 4. まとめ =="
+kubectl -n bench get pods -l app=sandbox -o json > "$TMP/pods.json"
+SWAP_BEHAVIOR=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubeletconfig"].get("memorySwap",{}).get("swapBehavior","NoSwap") or "NoSwap")')
+python3 - "$TMP" "$N" "$LABEL" "$SWAP_BEHAVIOR" <<'PY' | tee -a "$OUT/bench.jsonl"
+import json, sys, time
+tmp, n, label, behavior = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+ms = [json.loads(l) for l in open(f"{tmp}/metrics.jsonl") if l.strip()]
+load = json.load(open(f"{tmp}/load.json"))
+pods = json.load(open(f"{tmp}/pods.json"))["items"]
+ready = sum(any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[])) for p in pods)
+restarts = sum(c.get("restartCount",0) for p in pods for c in p["status"].get("containerStatuses",[]))
+oom = sum(1 for p in pods for c in p["status"].get("containerStatuses",[])
+          if c.get("lastState",{}).get("terminated",{}).get("reason")=="OOMKilled")
+mx = lambda k: max((m[k] for m in ms), default=None)
+print(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "swap_behavior": behavior,
+  "pods_wanted": n, "pods_ready": ready, "restarts": restarts, "oom_killed": oom,
+  "used_mb_max": mx("used_mb"), "total_mb": ms[0]["total_mb"] if ms else None,
+  "swap_mb_max": mx("swap_mb"), "zswap_mb_max": mx("zswap_mb"), "zswapped_mb_max": mx("zswapped_mb"),
+  "psi_some_max": mx("psi_some"), "psi_full_max": mx("psi_full"), **load}, ensure_ascii=False))
+PY

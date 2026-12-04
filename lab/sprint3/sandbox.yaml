@@ -1,0 +1,39 @@
+# AIエージェントのサンドボックスを模した Pod（Deployment）。
+# server.py は bench.sh が ConfigMap「sandbox-code」として入れる。
+# replicas（Pod の数）も bench.sh が変える。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox
+  namespace: bench
+spec:
+  replicas: 0
+  selector:
+    matchLabels: {app: sandbox}
+  template:
+    metadata:
+      labels: {app: sandbox}
+    spec:
+      containers:
+      - name: app
+        image: python:3.12-slim
+        command: ["python3", "-u", "/code/sandbox_server.py"]
+        env:
+        - {name: HOT_MB, value: "20"}
+        - {name: COLD_MB, value: "150"}
+        - {name: P_COLD, value: "0.02"}
+        - {name: COMPRESSIBLE, value: "0.5"}
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet: {path: /, port: 8080}
+          periodSeconds: 2
+        resources:
+          # Burstable（request < limit）なので、LimitedSwap では swap を使える
+          requests: {memory: 128Mi, cpu: 20m}
+          limits:   {memory: 512Mi}
+        volumeMounts:
+        - {name: code, mountPath: /code}
+      volumes:
+      - name: code
+        configMap: {name: sandbox-code}
