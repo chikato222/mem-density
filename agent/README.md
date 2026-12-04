@@ -28,5 +28,5 @@ sudo ./target/release/memd plan      # 追い出す量の見積もり（dry-run�
 ## 自分で試せる小さな実験
 1. `lab/sprint3/bench.sh` などで sandbox Pod を 14 個動かす。
 2. 別のターミナルで `watch -n2 sudo ./target/release/memd plan` を実行。
-3. **見どころ**：PSI が低い Pod ほど「追い出してよい量」が多く、PSI が 10% に近い Pod は 0 になる。
+3. **見どころ**：PSI が低い Pod ほど「追い出してよい量」が多く、PSI が 0.1% に近い Pod は 0 になる。
    ノード全体の PSI full が 5% を超えると、全部「停止」になる。これが「性能を守りながら詰め込む」仕組みの核心です。

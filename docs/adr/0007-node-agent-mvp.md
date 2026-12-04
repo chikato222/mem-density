@@ -15,7 +15,7 @@
 1. **観察**：各 Pod の cgroup から `memory.current` / `memory.stat` / `memory.pressure`（PSI）を読む。
 2. **判断（ポリシー）**：Pod ごとに「どれだけ追い出してよいか」を決める。
    - 対象は **Burstable の Pod だけ**（LimitedSwap と同じ。Guaranteed と BestEffort は触らない）。
-   - Pod の PSI some が目標（10%）より低いときだけ追い出す。目標に近いほど少なく。
+   - Pod の PSI some（avg10）が目標 **0.1%**（1秒あたり1ミリ秒だけ待たされる程度。Meta の Senpai と同じくらい慎重な値）より低いときだけ追い出す。目標に近いほど少なく。
    - 量は `memory.current × 2% × (1 − PSI/目標)`、1回最大 32MiB。小さすぎる Pod（64MiB未満）は対象外。
    - **ノード全体の PSI full が 5% 以上のときは全部止める**（ノードが苦しいときに追い打ちしない）。
    - 将来、Pod の注釈で「この Pod は触らないで」（opt-out）を指定できるようにする。
@@ -41,6 +41,12 @@
 - 追い出したページをすぐ使うと、zswap から戻す待ちが出る（PSI に出る）。目標値と量は S7 のベンチで調整する。
 - 2vCPU の小さい VM では zswap の圧縮そのものが CPU を食う。CPU 使用率も記録する。
 - LimitedSwap の swap 上限（Pod ごと）は kubelet が決めるので、memd が追い出せるのもその範囲まで。足りなければ `memory.swap.max` を触ることを別の ADR で検討する。
+
+## 追記（2026-12-04、S5 の結果から）
+- S5 で VM 上の 14 Pod 負荷中に `memd observe` / `plan` を確認。ノード PSI は metrics.py と一致、Pod の UID も kubectl と一致。
+- **S7 で実際に書く前にやること**：kube-system など**名前空間での除外**と opt-out 注釈（今は kube-system の Pod が「小さすぎる」という理由で偶然外れているだけ）。
+- 1回の量（1 Pod 最大約4MB）は小さいので、間隔と step_ratio は S7 のベンチで調整する。
+- observe に Pod 名を出す（kube-rs を入れる S8、または crictl で補う）。
 
 ## 見直す条件
 - S7 のベンチで、LimitedSwap より良い数字が出ないとき
