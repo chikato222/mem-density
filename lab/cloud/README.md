@@ -25,13 +25,14 @@ WSL2 では zswap が使えず、実験用と普段使いの Ubuntu が同じカ
    本人確認に少し時間がかかることがあります。
 2. Cloud Console で新しい **Project** を作ります（名前は `mem-density` など）。
 
-### 2. SSH 鍵を作る（Windows の PowerShell で）
-SSH 鍵は「パスワードの代わりに使う、鍵と錠前のペア」です。秘密鍵（鍵）は PC に残し、公開鍵（錠前）を VM に置きます。
-```powershell
-ssh-keygen -t ed25519 -f $HOME\.ssh\memlab
-Get-Content $HOME\.ssh\memlab.pub      # これが公開鍵。コピーしておく
+### 2. SSH 鍵を作る（WSL2 の Ubuntu で）
+SSH 鍵は「パスワードの代わりに使う、鍵と錠前のペア」です。秘密鍵（鍵）は手元に残し、公開鍵（錠前）を VM に置きます。
+WSL2 は VM に接続する「手元の端末」として使うだけです（メモリ実験は VM の中で行います）。
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/memlab -C memlab   # パスフレーズは空のまま Enter 2回でOK
+cat ~/.ssh/memlab.pub                              # これが公開鍵。コピーしておく
 ```
-**秘密鍵（`memlab` の方、.pub が付かない方）は誰にも渡さないでください。**
+**秘密鍵（`~/.ssh/memlab`、.pub が付かない方）は誰にも渡さないでください。**
 
 ### 3. ファイアウォールを作る（Cloud Console で）
 k3s は 6443 番ポートで管理用の窓口を開きます。インターネットに丸見えにしないため、SSH（22番）だけを通します。
@@ -51,9 +52,16 @@ k3s は 6443 番ポートで管理用の窓口を開きます。インターネ�
 
 作成後に表示される **IPv4 アドレス**をメモします。
 
-### 5. 接続して確認する（PowerShell で）
-```powershell
-ssh -i $HOME\.ssh\memlab root@<IPv4アドレス>
+### 5. 接続して確認する（WSL2 で）
+`~/.ssh/config` に次を書いておくと、`ssh memlab` だけで接続できます（VM を作り直して IP が変わったら `HostName` だけ直す）。
+```
+Host memlab
+  HostName <IPv4アドレス>
+  User root
+  IdentityFile ~/.ssh/memlab
+```
+```bash
+ssh memlab
 ```
 VM の中で：
 ```bash
