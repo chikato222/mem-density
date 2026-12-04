@@ -21,8 +21,8 @@ def med(rs, k):
     return round(statistics.median(v), 1) if v else None
 
 print(f"# ベースライン（{label}、各条件の中央値、p99 上限 {slo:.0f}ms）\n")
-print("| swap | Pod | 回数 | Ready | 使用MB | swap増MB | zswap前MB | zswap後MB | PSI full | p50 ms | p99 ms | 失敗 | 判定 |")
-print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+print("| swap | Pod | 回数 | Ready | 使用MB | swap増MB | zswap前MB | zswap後MB | PSI full | p50 ms | p90 ms | p99 ms | p99.9 ms | 失敗 | 判定 |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 best = {}
 for (b, n), rs in sorted(g.items()):
     fails = sum(r.get("errors", 0) + r.get("oom_killed", 0) + r.get("restarts", 0) + (r["pods_wanted"] - r.get("pods_ready", 0)) for r in rs)
@@ -30,8 +30,8 @@ for (b, n), rs in sorted(g.items()):
     ok = fails == 0 and p99 is not None and p99 <= slo
     if ok: best[b] = max(best.get(b, 0), n)
     print(f"| {b} | {n} | {len(rs)} | {med(rs,'pods_ready')} | {med(rs,'used_mb_max')} | {med(rs,'swap_mb_added')} | "
-          f"{med(rs,'zswapped_mb_max')} | {med(rs,'zswap_mb_max')} | {med(rs,'psi_full_max')} | {med(rs,'p50_ms')} | "
-          f"{p99} | {fails} | {'OK' if ok else 'NG'} |")
+          f"{med(rs,'zswapped_mb_max')} | {med(rs,'zswap_mb_max')} | {med(rs,'psi_full_max')} | {med(rs,'p50_ms')} | {med(rs,'p90_ms')} | "
+          f"{p99} | {med(rs,'p999_ms')} | {fails} | {'OK' if ok else 'NG'} |")
 print("\n## 最大密度（合格した最大の Pod 数）\n")
 for b in sorted({b for b, _ in g}):
     print(f"- {b}: {best.get(b, 0)} Pod")

@@ -8,14 +8,14 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); S4="$HERE/../sprint4"; BENCH="$HERE/../sprint3/bench.sh"
 PODS=${PODS:-"17 20 23"}; REPEATS=${REPEATS:-3}
-export SETTLE=${SETTLE:-120} FILL=${FILL:-zero}
+export SETTLE=${SETTLE:-120} FILL=${FILL:-zero} P_COLD=${P_COLD:-0.02}
 MEMD=${MEMD:-$HERE/../../agent/target/release/memd}; MEMD_ARGS=${MEMD_ARGS:-}
 RUN_ID=${RUN_ID:-cmp-$(date +%Y%m%d-%H%M)}
 OUT="$HERE/results"; mkdir -p "$OUT"
 [ -x "$MEMD" ] || { echo "memd がありません: $MEMD（agent で cargo build --release）"; exit 1; }
 MEMD_PID=
 trap '[ -n "$MEMD_PID" ] && kill $MEMD_PID 2>/dev/null' EXIT
-echo "RUN_ID=$RUN_ID  SETTLE=$SETTLE  FILL=$FILL  MEMD_ARGS=$MEMD_ARGS"
+echo "RUN_ID=$RUN_ID  SETTLE=$SETTLE  FILL=$FILL  P_COLD=$P_COLD  MEMD_ARGS=$MEMD_ARGS"
 
 bash "$S4/set-swap-behavior.sh" LimitedSwap
 for n in $PODS; do
