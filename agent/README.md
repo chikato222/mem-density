@@ -1,16 +1,16 @@
 # memd（ノードエージェント、段階1）
 
 Pod ごとのメモリを見て、冷えた部分を**先に**zswap / swap へ追い出すプログラムです。
-設計は [ADR-0007](../docs/adr/0007-node-agent-mvp.md)。
+設計は [ADR-0007](../docs/adr/0007-node-agent-mvp.md)（考え方）と [ADR-0008](../docs/adr/0008-safety-and-actuation.md)（安全装置と run）。
 
 ## 中身
 | フォルダ | 役割 |
 |---|---|
 | `crates/cgroupfs` | `/sys/fs/cgroup` のファイルを読む・書く（Pod 探し、PSI の読み取り、memory.reclaim） |
 | `crates/policy` | 「どの Pod から何MB追い出すか」の計算だけ。ファイルに触らないのでテストしやすい |
-| `crates/memd` | コマンド本体 |
+| `crates/memd` | コマンド本体（`meta.rs` は Pod の名前・名前空間・注釈を調べる部分） |
 
-外部ライブラリは今は使っていません（標準ライブラリだけ）。
+外部ライブラリは JSON を読む serde_json だけです。
 
 ## 使い方（必ず VM の中で）
 ```bash
@@ -23,7 +23,12 @@ cargo test                 # 単体テスト
 cargo build --release
 sudo ./target/release/memd observe   # Pod ごとの RAM・swap・zswap・PSI を表示（読むだけ）
 sudo ./target/release/memd plan      # 追い出す量の見積もり（dry-run、何も書かない）
+sudo ./target/release/memd run --once  # 1回だけ実際に追い出す（書く！VM の中だけで）
+sudo ./target/release/memd run         # 5秒ごとにくり返す（Ctrl+C で止める）
 ```
+
+**触らない Pod**：kube-system などの名前空間、注釈 `mem-density.io/reclaim: "off"` の Pod、名前が分からない Pod。
+Pod の名前は `kubectl get pods -A -o json` で調べます（`KUBECTL="k3s kubectl"` のように変更可）。
 
 ## 自分で試せる小さな実験
 1. `lab/sprint3/bench.sh` などで sandbox Pod を 14 個動かす。

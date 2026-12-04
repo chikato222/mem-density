@@ -58,8 +58,12 @@ pub struct PodState {
     pub current: u64,
     /// その Pod の PSI some avg10（%）
     pub psi_some: f64,
-    /// 利用者が「触らないで」と指定した Pod
+    /// 利用者が「触らないで」と指定した Pod（注釈 `mem-density.io/reclaim: "off"`）
     pub opted_out: bool,
+    /// どの Pod か分からない／除外する名前空間（kube-system など）。安全側に倒して触らない
+    pub excluded: bool,
+    /// 前回 memory.reclaim が「これ以上減らせない」と返した。しばらく休ませる
+    pub backing_off: bool,
 }
 
 /// 判断の結果。
@@ -75,6 +79,10 @@ pub enum Reason {
     /// Guaranteed / BestEffort は LimitedSwap と同じく触らない
     QosProtected,
     OptedOut,
+    /// 名前空間で除外、または Pod の情報が取れない
+    Excluded,
+    /// 前回追い出せなかったので休憩中（swap の上限に届いたなど）
+    BackingOff,
     TooSmall,
     /// ノード全体が苦しい。追い出し自体が負担になるので休む
     NodeUnderPressure,
@@ -89,8 +97,14 @@ pub fn decide(cfg: &Config, node_psi_full: f64, pod: &PodState) -> Decision {
     if pod.qos != Qos::Burstable {
         return Decision::Skip(Reason::QosProtected);
     }
+    if pod.excluded {
+        return Decision::Skip(Reason::Excluded);
+    }
     if pod.opted_out {
         return Decision::Skip(Reason::OptedOut);
+    }
+    if pod.backing_off {
+        return Decision::Skip(Reason::BackingOff);
     }
     if pod.current < cfg.min_current {
         return Decision::Skip(Reason::TooSmall);
@@ -118,7 +132,14 @@ mod tests {
     const MB: u64 = 1 << 20;
 
     fn pod(current_mb: u64, psi: f64) -> PodState {
-        PodState { qos: Qos::Burstable, current: current_mb * MB, psi_some: psi, opted_out: false }
+        PodState {
+            qos: Qos::Burstable,
+            current: current_mb * MB,
+            psi_some: psi,
+            opted_out: false,
+            excluded: false,
+            backing_off: false,
+        }
     }
 
     #[test]
@@ -130,7 +151,7 @@ mod tests {
 
     #[test]
     fn step_shrinks_as_pressure_approaches_target() {
-        // 目標 0.10 に対して 0.05 → 半分の 2MB
+        // 目標 0.10% に対して 0.05% → 半分の 2MB
         let d = decide(&Config::default(), 0.0, &pod(200, 0.05));
         assert_eq!(d, Decision::Reclaim(2 * MB));
     }
@@ -164,6 +185,14 @@ mod tests {
         assert_eq!(decide(&Config::default(), 0.0, &pod(32, 0.0)), Decision::Skip(Reason::TooSmall));
         let p = PodState { opted_out: true, ..pod(200, 0.0) };
         assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Skip(Reason::OptedOut));
+    }
+
+    #[test]
+    fn excluded_and_backing_off_are_skipped() {
+        let p = PodState { excluded: true, ..pod(200, 0.0) };
+        assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Skip(Reason::Excluded));
+        let p = PodState { backing_off: true, ..pod(200, 0.0) };
+        assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Skip(Reason::BackingOff));
     }
 
     #[test]

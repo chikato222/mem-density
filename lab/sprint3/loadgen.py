@@ -42,5 +42,6 @@ with ThreadPoolExecutor(max_workers=64) as ex:
 lat.sort()
 pct = lambda p: round(lat[min(len(lat) - 1, int(len(lat) * p))], 2) if lat else None
 print(json.dumps({"requests": n, "ok": len(lat) - errs, "errors": errs, "cold_hits": cold_hits,
-                  "p50_ms": pct(0.50), "p95_ms": pct(0.95), "p99_ms": pct(0.99),
+                  "p50_ms": pct(0.50), "p90_ms": pct(0.90), "p95_ms": pct(0.95), "p99_ms": pct(0.99),
+                  "p999_ms": pct(0.999),
                   "max_ms": round(lat[-1], 2) if lat else None}))

@@ -1,17 +1,67 @@
 //! memd — メモリ密度ノードエージェント（段階1 MVP）。
 //!
 //! 使い方:
-//!   memd observe [--root /sys/fs/cgroup]   Pod ごとのメモリと待ち時間を表で見る（読むだけ）
-//!   memd plan    [--root /sys/fs/cgroup]   今の状態なら、どの Pod から何MB追い出すかを表示（dry-run、書かない）
+//!   memd observe [--root DIR]   Pod ごとのメモリと待ち時間を表で見る（読むだけ）
+//!   memd plan    [--root DIR]   今の状態なら、どの Pod から何MB追い出すかを表示（dry-run、書かない）
+//!   memd run     [--root DIR] [--interval 秒=5] [--once] [--max-total-mb 256] [--exclude-ns a,b]
+//!                [--step-ratio 0.02] [--max-step-mb 32]   （--step-ratio などは plan にも効く）
+//!                               実際に memory.reclaim へ書く。1回ごとに JSON を1行出す。
+//!                               ※ メモリ実験は必ず VM の中で。自分の PC では動かさない。
 //!
-//! 実際に memory.reclaim へ書く `run` は、次のスプリントでベンチマークと一緒に入れる。
+//! Pod の名前空間・名前・注釈は `kubectl get pods -A -o json` で調べる（KUBECTL 環境変数で変更可）。
+//! 分からない Pod、kube-system などの名前空間、注釈 `mem-density.io/reclaim: "off"` の Pod には触らない。
 
-use cgroupfs::{snapshot, CgroupRoot, Qos as CQos};
+mod meta;
+
+use cgroupfs::{reclaim, snapshot, CgroupRoot, MemorySnapshot, PodCgroup, Qos as CQos};
+use meta::{MetaMap, PodMeta};
 use policy::{decide, Config, Decision, PodState, Qos};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MB: f64 = 1024.0 * 1024.0;
+/// memory.reclaim が失敗した Pod を休ませる回数
+const BACKOFF_TICKS: u32 = 6;
+/// Pod の名前などを取り直す間隔
+const META_REFRESH: Duration = Duration::from_secs(30);
+
+struct Args {
+    cmd: String,
+    root: PathBuf,
+    interval: Duration,
+    once: bool,
+    max_total: u64,
+    excluded_ns: Vec<String>,
+    cfg: Config,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let a: Vec<String> = std::env::args().collect();
+    let val = |k: &str| a.windows(2).find(|w| w[0] == k).map(|w| w[1].clone());
+    let num = |k: &str, d: u64| -> Result<u64, String> {
+        val(k).map_or(Ok(d), |v| v.parse().map_err(|_| format!("{k} は数字で指定してください: {v}")))
+    };
+    let mut excluded_ns: Vec<String> = meta::DEFAULT_EXCLUDED_NS.iter().map(|s| s.to_string()).collect();
+    if let Some(v) = val("--exclude-ns") {
+        excluded_ns.extend(v.split(',').filter(|s| !s.is_empty()).map(String::from));
+    }
+    let mut cfg = Config::default();
+    if let Some(v) = val("--step-ratio") {
+        cfg.step_ratio = v.parse().map_err(|_| format!("--step-ratio は 0.02 のような数で: {v}"))?;
+    }
+    cfg.max_step = num("--max-step-mb", cfg.max_step >> 20)? << 20;
+    Ok(Args {
+        cmd: a.get(1).cloned().unwrap_or_else(|| "observe".into()),
+        root: PathBuf::from(val("--root").unwrap_or_else(|| "/sys/fs/cgroup".into())),
+        interval: Duration::from_secs(num("--interval", 5)?.max(1)),
+        once: a.iter().any(|x| x == "--once"),
+        max_total: num("--max-total-mb", 256)? << 20,
+        excluded_ns,
+        cfg,
+    })
+}
 
 fn qos(q: CQos) -> Qos {
     match q {
@@ -21,52 +71,93 @@ fn qos(q: CQos) -> Qos {
     }
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    let cmd = args.get(1).map(String::as_str).unwrap_or("observe");
-    let root = args
-        .windows(2)
-        .find(|w| w[0] == "--root")
-        .map(|w| PathBuf::from(&w[1]))
-        .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup"));
-    let cg = CgroupRoot::new(&root);
+fn label(p: &PodCgroup, m: Option<&PodMeta>) -> String {
+    match m {
+        Some(m) => format!("{}/{}", m.namespace, m.name),
+        None => format!("?/{}", &p.uid[..p.uid.len().min(8)]),
+    }
+}
 
-    let node = cg.node_pressure().unwrap_or_default();
-    let pods = match cg.pods() {
-        Ok(p) => p,
+fn state(p: &PodCgroup, s: &MemorySnapshot, metas: &MetaMap, args: &Args, backing_off: bool) -> PodState {
+    let m = metas.get(&p.uid);
+    PodState {
+        qos: qos(p.qos),
+        current: s.current,
+        psi_some: s.pressure.some.avg10,
+        opted_out: m.is_some_and(|m| m.opted_out),
+        excluded: meta::is_excluded(m, &args.excluded_ns),
+        backing_off,
+    }
+}
+
+fn load_meta() -> MetaMap {
+    meta::fetch().unwrap_or_else(|e| {
+        eprintln!("注意: Pod の情報を取れませんでした。全 Pod を「分からない」として触りません（{e}）");
+        MetaMap::new()
+    })
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
         Err(e) => {
-            eprintln!("cgroup を読めません（{}）: {e}", root.display());
+            eprintln!("{e}");
             return ExitCode::FAILURE;
         }
     };
-    println!(
-        "ノード PSI: some {:.2}% / full {:.2}%   Pod 数: {}",
-        node.some.avg10,
-        node.full.avg10,
-        pods.len()
-    );
-
-    let cfg = Config::default();
-    match cmd {
-        "observe" => println!(
-            "{:<10} {:<10} {:>8} {:>8} {:>8} {:>9} {:>8} {:>7}",
-            "Pod", "QoS", "RAM MB", "anon", "冷anon", "swap MB", "zswapped", "PSI%"
-        ),
-        "plan" => println!("{:<10} {:<10} {:>8} {:>7}  判断", "Pod", "QoS", "RAM MB", "PSI%"),
-        _ => {
-            eprintln!("使い方: memd observe|plan [--root DIR]");
-            return ExitCode::FAILURE;
+    let cg = CgroupRoot::new(&args.root);
+    let result = match args.cmd.as_str() {
+        "observe" | "plan" => show(&cg, &args),
+        "run" => run(&cg, &args),
+        _ => Err("使い方: memd observe|plan|run [--root DIR] （詳しくは agent/README.md）".into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
         }
     }
+}
+
+fn pods(cg: &CgroupRoot, args: &Args) -> Result<Vec<PodCgroup>, String> {
+    cg.pods().map_err(|e| format!("cgroup を読めません（{}）: {e}", args.root.display()))
+}
+
+/// observe と plan（どちらも読むだけ）
+fn show(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
+    let node = cg.node_pressure().unwrap_or_default();
+    let pods = pods(cg, args)?;
+    let metas = load_meta();
+    println!("ノード PSI: some {:.2}% / full {:.2}%   Pod 数: {}", node.some.avg10, node.full.avg10, pods.len());
+    let plan = args.cmd == "plan";
+    if plan {
+        println!("{:<36} {:<10} {:>8} {:>7}  判断", "Pod", "QoS", "RAM MB", "PSI%");
+    } else {
+        println!(
+            "{:<36} {:<10} {:>8} {:>8} {:>8} {:>9} {:>8} {:>7}",
+            "Pod", "QoS", "RAM MB", "anon", "冷anon", "swap MB", "zswapped", "PSI%"
+        );
+    }
+    let cfg = args.cfg;
     let mut total = 0u64;
     for p in &pods {
         let Ok(s) = snapshot(&p.path) else { continue };
-        let short = &p.uid[..p.uid.len().min(8)];
+        let name = label(p, metas.get(&p.uid));
         let q = format!("{:?}", p.qos);
-        if cmd == "observe" {
+        if plan {
+            let what = match decide(&cfg, node.full.avg10, &state(p, &s, &metas, args, false)) {
+                Decision::Reclaim(b) => {
+                    total += b;
+                    format!("{:.1} MB 追い出す", b as f64 / MB)
+                }
+                Decision::Skip(r) => format!("触らない（{r:?}）"),
+            };
+            println!("{:<36} {:<10} {:>8.1} {:>7.2}  {what}", name, q, s.current as f64 / MB, s.pressure.some.avg10);
+        } else {
             println!(
-                "{:<10} {:<10} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>8.1} {:>7.2}",
-                short,
+                "{:<36} {:<10} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>8.1} {:>7.2}",
+                name,
                 q,
                 s.current as f64 / MB,
                 s.stat("anon") as f64 / MB,
@@ -75,21 +166,88 @@ fn main() -> ExitCode {
                 s.stat("zswapped") as f64 / MB,
                 s.pressure.some.avg10
             );
-        } else {
-            let st = PodState { qos: qos(p.qos), current: s.current, psi_some: s.pressure.some.avg10, opted_out: false };
-            let d = decide(&cfg, node.full.avg10, &st);
-            let what = match d {
-                Decision::Reclaim(b) => {
-                    total += b;
-                    format!("{:.1} MB 追い出す", b as f64 / MB)
-                }
-                Decision::Skip(r) => format!("触らない（{r:?}）"),
-            };
-            println!("{:<10} {:<10} {:>8.1} {:>7.2}  {what}", short, q, s.current as f64 / MB, s.pressure.some.avg10);
         }
     }
-    if cmd == "plan" {
+    if plan {
         println!("合計 {:.1} MB（dry-run：何も書いていません）", total as f64 / MB);
     }
-    ExitCode::SUCCESS
+    Ok(())
+}
+
+/// 実際に追い出す。interval ごとに「読む → 決める → memory.reclaim に書く」をくり返す。
+fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
+    let cfg = args.cfg;
+    let mut metas = load_meta();
+    let mut meta_at = Instant::now();
+    let mut backoff: HashMap<String, u32> = HashMap::new();
+    loop {
+        let tick = Instant::now();
+        if tick.duration_since(meta_at) >= META_REFRESH {
+            // 取れなかったときは前の表を使い続ける（新しい Pod は「分からない」ので触らない）
+            if let Ok(m) = meta::fetch() {
+                metas = m;
+            }
+            meta_at = tick;
+        }
+        // ノードの PSI や Pod の一覧が読めない回は、何もしないで次の回へ（読めない＝安全か分からない）
+        let (node, list) = match (cg.node_pressure(), pods(cg, args)) {
+            (Ok(n), Ok(l)) => (n, l),
+            (n, l) => {
+                let why = n.err().map(|e| format!("node PSI: {e}")).or(l.err()).unwrap_or_default();
+                println!("{}", serde_json::json!({ "skipped_tick": why }));
+                if args.once {
+                    return Err(why);
+                }
+                std::thread::sleep(args.interval.saturating_sub(tick.elapsed()));
+                continue;
+            }
+        };
+        let (mut asked, mut done, mut acted, mut failed) = (0u64, 0u64, 0u32, 0u32);
+        let mut skips: HashMap<String, u32> = HashMap::new();
+        for p in list {
+            let Ok(s) = snapshot(&p.path) else { continue };
+            let left = backoff.get(&p.uid).copied().unwrap_or(0);
+            if left > 0 {
+                backoff.insert(p.uid.clone(), left - 1);
+            }
+            match decide(&cfg, node.full.avg10, &state(&p, &s, &metas, args, left > 0)) {
+                Decision::Reclaim(b) => {
+                    // 1回の合計にも上限をかける（たくさんの Pod を一度に追い出してノードを苦しめない）
+                    let b = b.min(args.max_total.saturating_sub(asked));
+                    if b == 0 {
+                        *skips.entry("TickBudget".into()).or_default() += 1;
+                        continue;
+                    }
+                    asked += b;
+                    acted += 1;
+                    match reclaim(&p.path, b) {
+                        Ok(()) => done += b,
+                        // EAGAIN など：減らしきれなかった（swap の上限に届いた等）。しばらく休ませる
+                        Err(_) => {
+                            failed += 1;
+                            backoff.insert(p.uid.clone(), BACKOFF_TICKS);
+                        }
+                    }
+                }
+                Decision::Skip(r) => *skips.entry(format!("{r:?}")).or_default() += 1,
+            }
+        }
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        println!(
+            "{}",
+            serde_json::json!({
+                "t": (t * 10.0).round() / 10.0,
+                "node_psi_some": node.some.avg10, "node_psi_full": node.full.avg10,
+                "pods_acted": acted, "pods_failed": failed,
+                "asked_mb": (asked as f64 / MB * 10.0).round() / 10.0,
+                "reclaimed_mb": (done as f64 / MB * 10.0).round() / 10.0,
+                "skips": skips,
+                "took_ms": tick.elapsed().as_millis() as u64,
+            })
+        );
+        if args.once {
+            return Ok(());
+        }
+        std::thread::sleep(args.interval.saturating_sub(tick.elapsed()));
+    }
 }

@@ -6,9 +6,12 @@
 # 結果は results/bench.jsonl に1行ずつ追記されます（あとで表にします）。
 set -eu
 N=${1:?Pod数を指定してください}; DUR=${2:-60}; RATE=${3:-20}; LABEL=${4:-}
+# SETTLE: 負荷をかける前に待つ秒数。FILL: 圧縮しやすいデータの中身（zero / text、sandbox_server.py 参照）
+SETTLE=${SETTLE:-30}; FILL=${FILL:-zero}
 HERE=$(cd "$(dirname "$0")" && pwd); OUT="$HERE/results"; mkdir -p "$OUT"
 TMP=$(mktemp -d); SAMPLER=
-trap '[ -n "$SAMPLER" ] && kill $SAMPLER 2>/dev/null; rm -rf "$TMP"' EXIT
+# 後片付け。ここで失敗しても ERR（＝失敗の記録）が起きないよう、先に ERR を外して、どの命令も必ず成功させる
+trap 'trap - ERR; [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 SWAP_BEHAVIOR=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubeletconfig"].get("memorySwap",{}).get("swapBehavior","NoSwap") or "NoSwap")')
@@ -29,13 +32,14 @@ kubectl create namespace bench --dry-run=client -o yaml | kubectl apply -f - >/d
 kubectl -n bench create configmap sandbox-code --from-file="$HERE/sandbox_server.py" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl apply -f "$HERE/sandbox.yaml" >/dev/null
+kubectl -n bench set env deployment/sandbox FILL="$FILL" >/dev/null
 kubectl -n bench scale deployment sandbox --replicas="$N" >/dev/null
 # 全部が準備完了になるまで最大5分待つ（メモリ不足で起動できない Pod があっても先へ進む）
 kubectl -n bench rollout status deployment sandbox --timeout=300s || echo "  （一部の Pod が準備完了になりませんでした）"
 kubectl get nodes 2>/dev/null | grep -q " Ready" || fail "node not ready"
 
-echo "== 2. 落ち着くまで30秒待つ =="
-sleep 30
+echo "== 2. 落ち着くまで${SETTLE}秒待つ =="
+sleep "$SETTLE"
 
 echo "== 3. ${DUR}秒間 測定（${RATE} req/s） =="
 ( while true; do python3 "$HERE/metrics.py"; sleep 5; done ) > "$TMP/metrics.jsonl" &
@@ -47,13 +51,14 @@ for p in json.load(sys.stdin)["items"]:
     if ok and p["status"].get("podIP"): print(p["status"]["podIP"])')
 [ -n "$IPS" ] || fail "no ready pods"
 python3 "$HERE/loadgen.py" "$DUR" "$RATE" $IPS > "$TMP/load.json"
-kill $SAMPLER 2>/dev/null || true
+kill $SAMPLER 2>/dev/null || true; SAMPLER=
 
 echo "== 4. まとめ =="
 kubectl -n bench get pods -l app=sandbox -o json > "$TMP/pods.json"
-python3 - "$TMP" "$N" "$LABEL" "$SWAP_BEHAVIOR" <<'PY' | tee -a "$OUT/bench.jsonl"
+python3 - "$TMP" "$N" "$LABEL" "$SWAP_BEHAVIOR" "$SETTLE" "$FILL" <<'PY' | tee -a "$OUT/bench.jsonl"
 import json, sys, time
 tmp, n, label, behavior = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+settle, fill = int(sys.argv[5]), sys.argv[6]
 ms = [json.loads(l) for l in open(f"{tmp}/metrics.jsonl") if l.strip()]
 before = json.load(open(f"{tmp}/before.json"))
 load = json.load(open(f"{tmp}/load.json"))
@@ -64,7 +69,7 @@ oom = sum(1 for p in pods for c in p["status"].get("containerStatuses",[])
           for st in (c.get("lastState",{}), c.get("state",{}))
           if st.get("terminated",{}).get("reason")=="OOMKilled")
 mx = lambda k: max((m[k] for m in ms), default=None)
-print(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "swap_behavior": behavior,
+print(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "swap_behavior": behavior, "settle_s": settle, "fill": fill,
   "pods_wanted": n, "pods_ready": ready, "restarts": restarts, "oom_killed": oom,
   "used_mb_max": mx("used_mb"), "total_mb": ms[0]["total_mb"] if ms else None,
   "swap_mb_max": mx("swap_mb"), "swap_mb_before": before["swap_mb"],
