@@ -9,7 +9,11 @@ N=${1:?Pod数を指定してください}; DUR=${2:-60}; RATE=${3:-20}; LABEL=${
 HERE=$(cd "$(dirname "$0")" && pwd); OUT="$HERE/results"; mkdir -p "$OUT"
 TMP=$(mktemp -d); trap 'kill $SAMPLER 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
+# 開始前のノードの状態（前の実験で残った swap などを、あとで差し引くため）
+python3 "$HERE/metrics.py" > "$TMP/before.json"
+
 echo "== 1. サンドボックス Pod を $N 個にする =="
+# 注：sandbox.yaml は replicas: 0 なので、毎回 Pod を全部作り直してから測る（前回の影響を残さない）
 kubectl create namespace bench --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n bench create configmap sandbox-code --from-file="$HERE/sandbox_server.py" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -41,6 +45,7 @@ python3 - "$TMP" "$N" "$LABEL" "$SWAP_BEHAVIOR" <<'PY' | tee -a "$OUT/bench.json
 import json, sys, time
 tmp, n, label, behavior = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 ms = [json.loads(l) for l in open(f"{tmp}/metrics.jsonl") if l.strip()]
+before = json.load(open(f"{tmp}/before.json"))
 load = json.load(open(f"{tmp}/load.json"))
 pods = json.load(open(f"{tmp}/pods.json"))["items"]
 ready = sum(any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[])) for p in pods)
@@ -51,6 +56,7 @@ mx = lambda k: max((m[k] for m in ms), default=None)
 print(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "swap_behavior": behavior,
   "pods_wanted": n, "pods_ready": ready, "restarts": restarts, "oom_killed": oom,
   "used_mb_max": mx("used_mb"), "total_mb": ms[0]["total_mb"] if ms else None,
-  "swap_mb_max": mx("swap_mb"), "zswap_mb_max": mx("zswap_mb"), "zswapped_mb_max": mx("zswapped_mb"),
+  "swap_mb_max": mx("swap_mb"), "swap_mb_before": before["swap_mb"],
+  "swap_mb_added": (mx("swap_mb") or 0) - before["swap_mb"], "used_mb_before": before["used_mb"], "zswap_mb_max": mx("zswap_mb"), "zswapped_mb_max": mx("zswapped_mb"),
   "psi_some_max": mx("psi_some"), "psi_full_max": mx("psi_full"), **load}, ensure_ascii=False))
 PY
