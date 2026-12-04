@@ -6,6 +6,10 @@
 #   2. 4GB の swap ファイルを作る
 #   3. zswap（swap の前にメモリ内で圧縮する仕組み）を有効にする（再起動後も有効）
 #   4. mem-density リポジトリを置く場所を用意する
+#   5. SSH をパスワードでは入れないようにする（鍵だけで入れる。ADR-0004）
+
+# パスワードでの SSH ログインを禁止する（鍵を持っている人だけが入れる）
+ssh_pwauth: false
 
 package_update: true
 packages:
@@ -16,6 +20,14 @@ packages:
   - stress-ng
 
 write_files:
+  # SSH の守りを固める。sshd は「最初に見つけた設定」を使うので、00- で始めて
+  # 他の設定ファイル（50-cloud-init.conf など）より先に読ませる。
+  - path: /etc/ssh/sshd_config.d/00-memlab-hardening.conf
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+      MaxAuthTries 3
   # 再起動後も zswap が有効になるよう、カーネル起動オプションに追加する
   - path: /etc/default/grub.d/99-memlab.cfg
     content: |
@@ -32,5 +44,7 @@ runcmd:
   - echo zstd > /sys/module/zswap/parameters/compressor || true
   - echo 1 > /sys/module/zswap/parameters/enabled
   - update-grub
+  # --- SSH の設定を読み込み直す ---
+  - systemctl try-reload-or-restart ssh || true
   # --- 完了の目印 ---
   - echo "memlab cloud-init done" > /root/memlab-ready

@@ -35,10 +35,18 @@ cat ~/.ssh/memlab.pub                              # これが公開鍵。コピ
 **秘密鍵（`~/.ssh/memlab`、.pub が付かない方）は誰にも渡さないでください。**
 
 ### 3. ファイアウォールを作る（Cloud Console で）
-k3s は 6443 番ポートで管理用の窓口を開きます。インターネットに丸見えにしないため、SSH（22番）だけを通します。
-1. 左メニュー **Firewalls** → **Create Firewall**
-2. Inbound rules を **TCP 22（Any IPv4 / Any IPv6）** の1つだけにする（ICMP は残してOK）
-3. 名前を `memlab-ssh-only` にして作成
+k3s は 6443 番ポートで管理用の窓口を開きます。インターネットに丸見えにしないため、SSH（22番）だけを、
+**自分の家の IP アドレスからだけ**通します（理由は [ADR-0004](../../docs/adr/0004-vm-access-hardening.md)）。
+1. WSL2 で自分のグローバル IPv4 を調べる：`curl -4 -s https://ifconfig.me; echo`
+2. 左メニュー **Firewalls** → **Create Firewall**
+3. Inbound rules を **TCP 22、Source IPs = `<手順1のIP>/32`** の1つだけにする
+   （Any IPv4 / Any IPv6 は消す。ICMP は残してOK）
+4. 名前を `memlab-ssh-only` にして作成
+
+> **家の IP は変わることがあります**（ルーターの再起動などで）。ある日 `ssh memlab` が
+> `Connection timed out` になったら、手順1で今の IP を調べ、Firewalls → `memlab-ssh-only` →
+> ルールの Source IPs を書き換えてください。数秒で反映されます。
+> Cloud Console の **Console（>_ ボタン）** はファイアウォールを通らないので、締め出されても VM には入れます。
 
 ### 4. サーバーを作る（Cloud Console で）
 **Add Server** を押して、次のように選びます。
@@ -75,8 +83,25 @@ bash mem-density/lab/sprint1/check-env.sh
 > Fine-grained tokens で、`mem-density` だけ読める（Contents: Read-only）トークンを作り、
 > clone 時のパスワード欄に貼ります。トークンは VM を削除すれば一緒に消えます。
 
+### 5.5 安全の確認（VM の中で、1分）
+```bash
+sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '
+# passwordauthentication no / kbdinteractiveauthentication no / permitrootlogin without-password なら OK
+ss -tlnp                       # VM の中で待ち受けているポート一覧（k3s を入れると 6443 などが増える）
+```
+`ss` に 6443 や NodePort（30000〜32767）が出ても、Hetzner のファイアウォールが VM の手前で止めるので
+外からは届きません。**ファイアウォールにポートを追加しない限り、k3s を外に公開しない**のがルールです。
+
 ### 6. 終わったら削除する
 Cloud Console でサーバーを選び → **Delete**。ファイアウォールと SSH 鍵は無料なので残しておけます。
+
+## 小さな実験：インターネットからのノックを数える
+ファイアウォールで IP を絞る**前**は、世界中のボットが 22 番に鍵当てを試してきます。VM の中で：
+```bash
+journalctl -u ssh --since "1 hour ago" | grep -cE 'Invalid user|Failed|Connection closed by authenticating'
+journalctl -u ssh --since "1 hour ago" | grep -oE 'from [0-9.]+' | sort | uniq -c | sort -rn | head
+```
+IP を絞った**後**に同じコマンドを1時間後に実行すると、自分以外の数字がほぼ 0 になるはずです。
 
 ## 小さな実験：zswap がどれだけ圧縮しているか見る
 ```bash
