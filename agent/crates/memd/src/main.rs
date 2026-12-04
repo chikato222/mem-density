@@ -13,6 +13,16 @@
 
 mod meta;
 
+/// println! の代わり。`memd plan | head` のように読み手が先に閉じても panic せず、静かに終わる。
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        if writeln!(std::io::stdout(), $($t)*).is_err() {
+            std::process::exit(0);
+        }
+    }};
+}
+
 use cgroupfs::{reclaim, snapshot, CgroupRoot, MemorySnapshot, PodCgroup, Qos as CQos};
 use meta::{MetaMap, PodMeta};
 use policy::{decide, Config, Decision, PodState, Qos};
@@ -129,12 +139,12 @@ fn show(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
     let node = cg.node_pressure().unwrap_or_default();
     let pods = pods(cg, args)?;
     let metas = load_meta();
-    println!("ノード PSI: some {:.2}% / full {:.2}%   Pod 数: {}", node.some.avg10, node.full.avg10, pods.len());
+    out!("ノード PSI: some {:.2}% / full {:.2}%   Pod 数: {}", node.some.avg10, node.full.avg10, pods.len());
     let plan = args.cmd == "plan";
     if plan {
-        println!("{:<36} {:<10} {:>8} {:>7}  判断", "Pod", "QoS", "RAM MB", "PSI%");
+        out!("{:<36} {:<10} {:>8} {:>7}  判断", "Pod", "QoS", "RAM MB", "PSI%");
     } else {
-        println!(
+        out!(
             "{:<36} {:<10} {:>8} {:>8} {:>8} {:>9} {:>8} {:>7}",
             "Pod", "QoS", "RAM MB", "anon", "冷anon", "swap MB", "zswapped", "PSI%"
         );
@@ -153,9 +163,9 @@ fn show(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
                 }
                 Decision::Skip(r) => format!("触らない（{r:?}）"),
             };
-            println!("{:<36} {:<10} {:>8.1} {:>7.2}  {what}", name, q, s.current as f64 / MB, s.pressure.some.avg10);
+            out!("{:<36} {:<10} {:>8.1} {:>7.2}  {what}", name, q, s.current as f64 / MB, s.pressure.some.avg10);
         } else {
-            println!(
+            out!(
                 "{:<36} {:<10} {:>8.1} {:>8.1} {:>8.1} {:>9.1} {:>8.1} {:>7.2}",
                 name,
                 q,
@@ -169,7 +179,7 @@ fn show(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
         }
     }
     if plan {
-        println!("合計 {:.1} MB（dry-run：何も書いていません）", total as f64 / MB);
+        out!("合計 {:.1} MB（dry-run：何も書いていません）", total as f64 / MB);
     }
     Ok(())
 }
@@ -194,7 +204,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
             (Ok(n), Ok(l)) => (n, l),
             (n, l) => {
                 let why = n.err().map(|e| format!("node PSI: {e}")).or(l.err()).unwrap_or_default();
-                println!("{}", serde_json::json!({ "skipped_tick": why }));
+                out!("{}", serde_json::json!({ "skipped_tick": why }));
                 if args.once {
                     return Err(why);
                 }
@@ -233,7 +243,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
             }
         }
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-        println!(
+        out!(
             "{}",
             serde_json::json!({
                 "t": (t * 10.0).round() / 10.0,
