@@ -76,7 +76,7 @@ kubectl logs -n swap-lab hog -f
 - `free` の swap `used` が増えていく → ノードのメモリが足りず、hog の一部が退避された
 - PSI の `some` が上がる → 退避の間、プロセスが待たされた
 - `Zswapped` が増える → 退避されたメモリは、まず zswap でメモリ内に圧縮されている
-- swap 上限（約1GiB）を使い切っても足りなければ、hog は **OOM Kill** されます（`kubectl get pod -n swap-lab hog` が `OOMKilled`）。これも正しい結果で、「標準機能の限界」の1つです
+- swap 上限（CX23 なら約1GiB）を使い切っても足りなければ、hog は **OOM Kill** されます（`kubectl get pod -n swap-lab hog` が `OOMKilled`）。これも正しい結果で、「標準機能の限界」の1つです
 
 試してみよう：`pressure-demo.yaml` の `RANDOM = True` を `False` にすると、中身が圧縮しやすいデータになります。`Zswapped ÷ Zswap`（圧縮率）がどう変わるか比べてみてください。
 

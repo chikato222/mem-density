@@ -46,3 +46,8 @@ ADR-0001 で選んだ WSL2 の memlab をチェックした結果：
 - Hetzner 価格改定（2026年6月）：https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/
 - Oracle Always Free の縮小：https://infoq.com/news/2026/07/oracle-cloud-free-tier-limits/
 - DigitalOcean 価格：https://digitalocean.com/pricing/droplets
+
+## 追記（2026-12-04）：実際には CX23 で作成
+作成時点で CX33・CAX21・CX43 はどの地域でも在庫切れだった。ユーザーの判断で
+**CX23（x86 2vCPU / 4GB、ヘルシンキ、上限 €5.49/月 + IPv4 €0.50/月）** で作成。
+スプリント1・2は4GBで実施し、CX33 が入荷したらサーバーのタイプ変更（Rescale）で大きくする。
