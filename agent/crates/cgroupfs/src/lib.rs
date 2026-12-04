@@ -1,0 +1,283 @@
+//! cgroup v2 のファイルを読み書きする小さなライブラリ。
+//!
+//! Linux は「プロセスのグループ（cgroup）」ごとに、メモリの使用量や上限を
+//! `/sys/fs/cgroup/...` の下の**ただのテキストファイル**として見せている。
+//! Kubernetes も結局はここに数字を書いているだけなので、私たちも同じファイルを読む。
+//!
+//! 依存クレートなし（標準ライブラリだけ）。テストでは本物の `/sys/fs/cgroup` の代わりに
+//! 一時ディレクトリに同じ形のファイルを置いて試す。
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// `memory.pressure` / `/proc/pressure/memory` の1行分（some か full）。
+/// avg10 は「直近10秒のうち、メモリ待ちで止まっていた時間の割合（%）」。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PressureLine {
+    pub avg10: f64,
+    pub avg60: f64,
+    pub avg300: f64,
+    /// 起動してからの合計の待ち時間（マイクロ秒）
+    pub total_us: u64,
+}
+
+/// PSI（Pressure Stall Information）。
+/// some = 1つ以上のプロセスが待たされていた / full = 全員が待たされていた。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Pressure {
+    pub some: PressureLine,
+    pub full: PressureLine,
+}
+
+/// `some avg10=0.00 avg60=0.00 avg300=0.00 total=0` 形式を読む。
+pub fn parse_pressure(text: &str) -> Pressure {
+    let mut p = Pressure::default();
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let kind = it.next().unwrap_or("");
+        let mut l = PressureLine::default();
+        for kv in it {
+            if let Some((k, v)) = kv.split_once('=') {
+                match k {
+                    "avg10" => l.avg10 = v.parse().unwrap_or(0.0),
+                    "avg60" => l.avg60 = v.parse().unwrap_or(0.0),
+                    "avg300" => l.avg300 = v.parse().unwrap_or(0.0),
+                    "total" => l.total_us = v.parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+        match kind {
+            "some" => p.some = l,
+            "full" => p.full = l,
+            _ => {}
+        }
+    }
+    p
+}
+
+/// `memory.stat` の `名前 数字` の行を読み、名前→数字の表にする。
+pub fn parse_kv(text: &str) -> HashMap<String, u64> {
+    text.lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once(' ')?;
+            Some((k.to_string(), v.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+/// `memory.max` などの値。`max` は「上限なし」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Max,
+    Bytes(u64),
+}
+
+pub fn parse_limit(text: &str) -> Option<Limit> {
+    let t = text.trim();
+    if t == "max" {
+        Some(Limit::Max)
+    } else {
+        t.parse().ok().map(Limit::Bytes)
+    }
+}
+
+/// Pod の QoS クラス（cgroup のフォルダ名から分かる）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Qos {
+    Guaranteed,
+    Burstable,
+    BestEffort,
+}
+
+/// 1つの Pod の cgroup。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PodCgroup {
+    /// Pod の UID（ハイフン区切りに戻したもの）
+    pub uid: String,
+    pub qos: Qos,
+    pub path: PathBuf,
+}
+
+/// フォルダ名から Pod の UID と QoS を読み取る。
+/// systemd 方式: `kubepods-burstable-pod1234_5678.slice` / `kubepods-pod1234_5678.slice`（Guaranteed）
+/// cgroupfs 方式: `pod1234-5678`（親フォルダが burstable / besteffort）
+fn pod_from_dir_name(name: &str, parent: &str) -> Option<(String, Qos)> {
+    if let Some(rest) = name.strip_suffix(".slice") {
+        let (qos, uid) = if let Some(u) = rest.strip_prefix("kubepods-burstable-pod") {
+            (Qos::Burstable, u)
+        } else if let Some(u) = rest.strip_prefix("kubepods-besteffort-pod") {
+            (Qos::BestEffort, u)
+        } else {
+            (Qos::Guaranteed, rest.strip_prefix("kubepods-pod")?)
+        };
+        return Some((uid.replace('_', "-"), qos));
+    }
+    let uid = name.strip_prefix("pod")?;
+    let qos = match parent {
+        "burstable" => Qos::Burstable,
+        "besteffort" => Qos::BestEffort,
+        _ => Qos::Guaranteed,
+    };
+    Some((uid.to_string(), qos))
+}
+
+/// cgroup のルート（ふつうは `/sys/fs/cgroup`）。テストでは一時ディレクトリを渡す。
+#[derive(Debug, Clone)]
+pub struct CgroupRoot {
+    pub root: PathBuf,
+}
+
+impl CgroupRoot {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// kubepods の下を探して、すべての Pod の cgroup を返す。
+    pub fn pods(&self) -> io::Result<Vec<PodCgroup>> {
+        let mut out = Vec::new();
+        for top in ["kubepods.slice", "kubepods"] {
+            let p = self.root.join(top);
+            if p.is_dir() {
+                walk(&p, 0, &mut out)?;
+            }
+        }
+        out.sort_by(|a, b| a.uid.cmp(&b.uid));
+        Ok(out)
+    }
+
+    /// ノード全体の PSI（`/proc/pressure/memory` に相当する、ルート cgroup の memory.pressure）。
+    pub fn node_pressure(&self) -> io::Result<Pressure> {
+        Ok(parse_pressure(&fs::read_to_string(self.root.join("memory.pressure"))?))
+    }
+}
+
+fn walk(dir: &Path, depth: usize, out: &mut Vec<PodCgroup>) -> io::Result<()> {
+    if depth > 3 {
+        return Ok(());
+    }
+    let parent = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if !e.file_type()?.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        if let Some((uid, qos)) = pod_from_dir_name(&name, parent) {
+            out.push(PodCgroup { uid, qos, path: e.path() });
+        } else {
+            walk(&e.path(), depth + 1, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// ある時点での、1つの cgroup のメモリの様子。
+#[derive(Debug, Clone, Default)]
+pub struct MemorySnapshot {
+    /// 今 RAM で使っている量（memory.current）
+    pub current: u64,
+    /// swap に出ている量（memory.swap.current）。zswap の中の分も含む
+    pub swap_current: u64,
+    pub max: Option<Limit>,
+    pub swap_max: Option<Limit>,
+    /// memory.stat の中身（anon, inactive_anon, zswap, zswapped, workingset_refault_anon など）
+    pub stat: HashMap<String, u64>,
+    pub pressure: Pressure,
+}
+
+impl MemorySnapshot {
+    pub fn stat(&self, key: &str) -> u64 {
+        self.stat.get(key).copied().unwrap_or(0)
+    }
+}
+
+fn read_u64(p: &Path) -> u64 {
+    fs::read_to_string(p).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+
+/// cgroup のフォルダから、メモリ関係のファイルをまとめて読む。
+pub fn snapshot(cg: &Path) -> io::Result<MemorySnapshot> {
+    Ok(MemorySnapshot {
+        current: read_u64(&cg.join("memory.current")),
+        swap_current: read_u64(&cg.join("memory.swap.current")),
+        max: fs::read_to_string(cg.join("memory.max")).ok().and_then(|s| parse_limit(&s)),
+        swap_max: fs::read_to_string(cg.join("memory.swap.max")).ok().and_then(|s| parse_limit(&s)),
+        stat: parse_kv(&fs::read_to_string(cg.join("memory.stat"))?),
+        pressure: parse_pressure(&fs::read_to_string(cg.join("memory.pressure")).unwrap_or_default()),
+    })
+}
+
+/// `memory.reclaim` に書いて、この cgroup から `bytes` バイト分の冷えたメモリを追い出すようカーネルに頼む。
+/// 追い出された無名メモリは zswap → swap へ行く。カーネル 5.19 以降。
+/// （段階1ではまず dry-run で使い、実際に書くのはベンチマークで安全を確かめてから）
+pub fn reclaim(cg: &Path, bytes: u64) -> io::Result<()> {
+    fs::write(cg.join("memory.reclaim"), format!("{bytes}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cgroupfs-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn pressure_is_parsed() {
+        let p = parse_pressure(
+            "some avg10=4.82 avg60=1.00 avg300=0.20 total=8811\nfull avg10=2.50 avg60=0.50 avg300=0.10 total=3779\n",
+        );
+        assert_eq!(p.some.avg10, 4.82);
+        assert_eq!(p.full.total_us, 3779);
+    }
+
+    #[test]
+    fn limit_max_and_bytes() {
+        assert_eq!(parse_limit("max\n"), Some(Limit::Max));
+        assert_eq!(parse_limit("575668224\n"), Some(Limit::Bytes(575_668_224)));
+    }
+
+    #[test]
+    fn finds_pods_systemd_layout() {
+        let r = tmpdir("systemd");
+        let b = r.join("kubepods.slice/kubepods-burstable.slice/kubepods-burstable-podaa_bb.slice");
+        let g = r.join("kubepods.slice/kubepods-podcc_dd.slice");
+        fs::create_dir_all(&b).unwrap();
+        fs::create_dir_all(&g).unwrap();
+        let pods = CgroupRoot::new(&r).pods().unwrap();
+        assert_eq!(pods.len(), 2);
+        assert_eq!(pods[0].uid, "aa-bb");
+        assert_eq!(pods[0].qos, Qos::Burstable);
+        assert_eq!(pods[1].qos, Qos::Guaranteed);
+    }
+
+    #[test]
+    fn finds_pods_cgroupfs_layout() {
+        let r = tmpdir("cgroupfs");
+        fs::create_dir_all(r.join("kubepods/besteffort/pod1234")).unwrap();
+        let pods = CgroupRoot::new(&r).pods().unwrap();
+        assert_eq!(pods[0].uid, "1234");
+        assert_eq!(pods[0].qos, Qos::BestEffort);
+    }
+
+    #[test]
+    fn snapshot_reads_files() {
+        let d = tmpdir("snap");
+        fs::write(d.join("memory.current"), "1048576\n").unwrap();
+        fs::write(d.join("memory.swap.current"), "0\n").unwrap();
+        fs::write(d.join("memory.max"), "max\n").unwrap();
+        fs::write(d.join("memory.stat"), "anon 900000\ninactive_anon 600000\nzswapped 0\n").unwrap();
+        fs::write(d.join("memory.pressure"), "some avg10=0.10 avg60=0 avg300=0 total=1\nfull avg10=0 avg60=0 avg300=0 total=0\n").unwrap();
+        let s = snapshot(&d).unwrap();
+        assert_eq!(s.current, 1_048_576);
+        assert_eq!(s.max, Some(Limit::Max));
+        assert_eq!(s.stat("inactive_anon"), 600_000);
+        assert_eq!(s.pressure.some.avg10, 0.10);
+    }
+}

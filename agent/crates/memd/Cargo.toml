@@ -1,0 +1,10 @@
+[package]
+name = "memd"
+description = "ノードエージェント本体（段階1 MVP）"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+cgroupfs = { path = "../cgroupfs" }
+policy = { path = "../policy" }

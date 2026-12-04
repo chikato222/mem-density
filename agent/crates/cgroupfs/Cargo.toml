@@ -1,0 +1,6 @@
+[package]
+name = "cgroupfs"
+description = "cgroup v2 のファイルを読み書きする小さなライブラリ（依存なし）"
+edition.workspace = true
+version.workspace = true
+license.workspace = true

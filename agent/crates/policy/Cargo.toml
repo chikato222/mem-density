@@ -1,0 +1,6 @@
+[package]
+name = "policy"
+description = "どの Pod のメモリをどれだけ退避するかを決める、純粋な計算だけのライブラリ"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
