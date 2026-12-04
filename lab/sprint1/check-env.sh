@@ -50,7 +50,7 @@ fi
 echo "== 6. systemd（k3s を常駐させるのに必要） =="
 if [ "$(ps -p 1 -o comm=)" = "systemd" ]; then ok "systemd が動いています"; else ng "systemd が動いていません → /etc/wsl.conf に [boot] systemd=true"; fi
 
-echo "== 7. メモリの総量（.wslconfig の上限） =="
+echo "== 7. メモリの総量 =="
 free -h | sed 's/^/         /'
 
 echo
