@@ -9,6 +9,14 @@ N=${1:?Pod数を指定してください}; DUR=${2:-60}; RATE=${3:-20}; LABEL=${
 HERE=$(cd "$(dirname "$0")" && pwd); OUT="$HERE/results"; mkdir -p "$OUT"
 TMP=$(mktemp -d); trap 'kill $SAMPLER 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
+SWAP_BEHAVIOR=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubeletconfig"].get("memorySwap",{}).get("swapBehavior","NoSwap") or "NoSwap")')
+# 失敗したときも「失敗した」という1行を結果に残す（判定で NG にするため）
+fail() {
+  python3 -c 'import json,sys,time; print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S"),"label":sys.argv[1],"swap_behavior":sys.argv[2],"pods_wanted":int(sys.argv[3]),"pods_ready":0,"restarts":0,"oom_killed":0,"errors":0,"failed":sys.argv[4]},ensure_ascii=False))' \
+    "$LABEL" "$SWAP_BEHAVIOR" "$N" "$1" | tee -a "$OUT/bench.jsonl"
+  exit 1
+}
 # 開始前のノードの状態（前の実験で残った swap などを、あとで差し引くため）
 python3 "$HERE/metrics.py" > "$TMP/before.json"
 
@@ -21,6 +29,7 @@ kubectl apply -f "$HERE/sandbox.yaml" >/dev/null
 kubectl -n bench scale deployment sandbox --replicas="$N" >/dev/null
 # 全部が準備完了になるまで最大5分待つ（メモリ不足で起動できない Pod があっても先へ進む）
 kubectl -n bench rollout status deployment sandbox --timeout=300s || echo "  （一部の Pod が準備完了になりませんでした）"
+kubectl get nodes 2>/dev/null | grep -q " Ready" || fail "node not ready"
 
 echo "== 2. 落ち着くまで30秒待つ =="
 sleep 30
@@ -28,19 +37,17 @@ sleep 30
 echo "== 3. ${DUR}秒間 測定（${RATE} req/s） =="
 ( while true; do python3 "$HERE/metrics.py"; sleep 5; done ) > "$TMP/metrics.jsonl" &
 SAMPLER=$!
-IPS=$(kubectl -n bench get pods -l app=sandbox -o json | python3 -c '
+IPS=$(kubectl -n bench get pods --request-timeout=30s -l app=sandbox -o json | python3 -c '
 import json,sys
 for p in json.load(sys.stdin)["items"]:
     ok = any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[]))
     if ok and p["status"].get("podIP"): print(p["status"]["podIP"])')
-[ -n "$IPS" ] || { echo "準備完了の Pod がありません"; exit 1; }
+[ -n "$IPS" ] || fail "no ready pods"
 python3 "$HERE/loadgen.py" "$DUR" "$RATE" $IPS > "$TMP/load.json"
 kill $SAMPLER 2>/dev/null || true
 
 echo "== 4. まとめ =="
 kubectl -n bench get pods -l app=sandbox -o json > "$TMP/pods.json"
-SWAP_BEHAVIOR=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubeletconfig"].get("memorySwap",{}).get("swapBehavior","NoSwap") or "NoSwap")')
 python3 - "$TMP" "$N" "$LABEL" "$SWAP_BEHAVIOR" <<'PY' | tee -a "$OUT/bench.jsonl"
 import json, sys, time
 tmp, n, label, behavior = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]

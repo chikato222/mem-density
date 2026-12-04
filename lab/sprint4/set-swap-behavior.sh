@@ -14,8 +14,13 @@ memorySwap:
   swapBehavior: $B
 CONF
 systemctl restart k3s
-until kubectl get nodes 2>/dev/null | grep -q " Ready"; do sleep 3; done
-got=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubeletconfig"].get("memorySwap",{}).get("swapBehavior") or "NoSwap")')
-echo "swapBehavior: $got"
-[ "$got" = "$B" ] || { echo "切り替えに失敗しました"; exit 1; }
+# 再起動直後は古い Ready 表示や 502 が返ることがあるので、設定値が読めるまで最大3分くり返し確かめる
+for i in $(seq 1 36); do
+  sleep 5
+  got=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" 2>/dev/null \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubeletconfig"].get("memorySwap",{}).get("swapBehavior") or "NoSwap")' 2>/dev/null) || got=""
+  if [ "$got" = "$B" ] && kubectl get nodes 2>/dev/null | grep -q " Ready"; then
+    echo "swapBehavior: $got"; exit 0
+  fi
+done
+echo "切り替えを確認できませんでした（最後の値: ${got:-なし}）"; exit 1

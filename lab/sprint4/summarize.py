@@ -16,6 +16,7 @@ for r in rows:
     g[(r["swap_behavior"], r["pods_wanted"])].append(r)
 
 def med(rs, k):
+    rs = [r for r in rs if not r.get("failed")]
     v = [r[k] for r in rs if r.get(k) is not None]
     return round(statistics.median(v), 1) if v else None
 
@@ -24,7 +25,7 @@ print("| swap | Pod | 回数 | Ready | 使用MB | swap増MB | zswap前MB | zswap
 print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 best = {}
 for (b, n), rs in sorted(g.items()):
-    fails = sum(r["errors"] + r["oom_killed"] + r["restarts"] + (r["pods_wanted"] - r["pods_ready"]) for r in rs)
+    fails = sum(r.get("errors", 0) + r.get("oom_killed", 0) + r.get("restarts", 0) + (r["pods_wanted"] - r.get("pods_ready", 0)) for r in rs)
     p99 = med(rs, "p99_ms")
     ok = fails == 0 and p99 is not None and p99 <= slo
     if ok: best[b] = max(best.get(b, 0), n)
