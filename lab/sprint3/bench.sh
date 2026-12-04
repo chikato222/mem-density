@@ -7,16 +7,19 @@
 set -eu
 N=${1:?Pod数を指定してください}; DUR=${2:-60}; RATE=${3:-20}; LABEL=${4:-}
 HERE=$(cd "$(dirname "$0")" && pwd); OUT="$HERE/results"; mkdir -p "$OUT"
-TMP=$(mktemp -d); trap 'kill $SAMPLER 2>/dev/null || true; rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); SAMPLER=
+trap '[ -n "$SAMPLER" ] && kill $SAMPLER 2>/dev/null; rm -rf "$TMP"' EXIT
 
 SWAP_BEHAVIOR=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubeletconfig"].get("memorySwap",{}).get("swapBehavior","NoSwap") or "NoSwap")')
 # 失敗したときも「失敗した」という1行を結果に残す（判定で NG にするため）
 fail() {
   python3 -c 'import json,sys,time; print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S"),"label":sys.argv[1],"swap_behavior":sys.argv[2],"pods_wanted":int(sys.argv[3]),"pods_ready":0,"restarts":0,"oom_killed":0,"errors":0,"failed":sys.argv[4]},ensure_ascii=False))' \
-    "$LABEL" "$SWAP_BEHAVIOR" "$N" "$1" | tee -a "$OUT/bench.jsonl"
+    "$LABEL" "${SWAP_BEHAVIOR:-unknown}" "$N" "$1" | tee -a "$OUT/bench.jsonl"
   exit 1
 }
+# fail() を通らずに途中で落ちたときも、失敗の1行を残す（落ちた回が記録から消えないように）
+trap 'trap - ERR; fail "予期しないエラー（bench.sh の $LINENO 行目）"' ERR
 # 開始前のノードの状態（前の実験で残った swap などを、あとで差し引くため）
 python3 "$HERE/metrics.py" > "$TMP/before.json"
 
@@ -58,7 +61,8 @@ pods = json.load(open(f"{tmp}/pods.json"))["items"]
 ready = sum(any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[])) for p in pods)
 restarts = sum(c.get("restartCount",0) for p in pods for c in p["status"].get("containerStatuses",[]))
 oom = sum(1 for p in pods for c in p["status"].get("containerStatuses",[])
-          if c.get("lastState",{}).get("terminated",{}).get("reason")=="OOMKilled")
+          for st in (c.get("lastState",{}), c.get("state",{}))
+          if st.get("terminated",{}).get("reason")=="OOMKilled")
 mx = lambda k: max((m[k] for m in ms), default=None)
 print(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "swap_behavior": behavior,
   "pods_wanted": n, "pods_ready": ready, "restarts": restarts, "oom_killed": oom,

@@ -23,6 +23,7 @@ spec:
         - {name: COLD_MB, value: "150"}
         - {name: P_COLD, value: "0.02"}
         - {name: COMPRESSIBLE, value: "0.5"}
+        - {name: FILL, value: "zero"}   # text にすると現実に近い圧縮率（ADR-0005 追記）
         ports:
         - containerPort: 8080
         readinessProbe:

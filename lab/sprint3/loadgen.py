@@ -13,19 +13,22 @@ from concurrent.futures import ThreadPoolExecutor
 dur, rate, ips = float(sys.argv[1]), float(sys.argv[2]), sys.argv[3:]
 lat, errs, cold_hits = [], 0, 0
 lock = threading.Lock()
+TIMEOUT_S = 10
 
 def one(ip, scheduled):
     global errs, cold_hits
     try:
-        with urllib.request.urlopen(f"http://{ip}:8080/", timeout=10) as r:
+        with urllib.request.urlopen(f"http://{ip}:8080/", timeout=TIMEOUT_S) as r:
             body = json.loads(r.read())
         ms = (time.perf_counter() - scheduled) * 1000
         with lock:
             lat.append(ms)
             cold_hits += body.get("cold", False)
     except Exception:
+        # 失敗・タイムアウトも「10秒待たされた」として p99 に含める（外すと p99 が良く見えてしまう）
         with lock:
             errs += 1
+            lat.append(TIMEOUT_S * 1000)
 
 start = time.perf_counter()
 n = int(dur * rate)
@@ -38,6 +41,6 @@ with ThreadPoolExecutor(max_workers=64) as ex:
 
 lat.sort()
 pct = lambda p: round(lat[min(len(lat) - 1, int(len(lat) * p))], 2) if lat else None
-print(json.dumps({"requests": n, "ok": len(lat), "errors": errs, "cold_hits": cold_hits,
+print(json.dumps({"requests": n, "ok": len(lat) - errs, "errors": errs, "cold_hits": cold_hits,
                   "p50_ms": pct(0.50), "p95_ms": pct(0.95), "p99_ms": pct(0.99),
                   "max_ms": round(lat[-1], 2) if lat else None}))
