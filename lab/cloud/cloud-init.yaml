@@ -31,7 +31,7 @@ write_files:
   # 再起動後も zswap が有効になるよう、カーネル起動オプションに追加する
   - path: /etc/default/grub.d/99-memlab.cfg
     content: |
-      GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT zswap.enabled=1 zswap.compressor=zstd"
+      GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT zswap.enabled=1 zswap.compressor=zstd zswap.zpool=zsmalloc"
 
 runcmd:
   # --- swap ファイル（4GB）---
@@ -42,6 +42,7 @@ runcmd:
   - echo '/swapfile none swap sw 0 0' >> /etc/fstab
   # --- zswap を今すぐ有効化（再起動を待たない）---
   - echo zstd > /sys/module/zswap/parameters/compressor || true
+  - echo zsmalloc > /sys/module/zswap/parameters/zpool || true   # ADR-0006
   - echo 1 > /sys/module/zswap/parameters/enabled
   - update-grub
   # --- SSH の設定を読み込み直す ---
