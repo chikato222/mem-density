@@ -181,6 +181,8 @@ pub struct MemorySnapshot {
     pub current: u64,
     /// swap に出ている量（memory.swap.current）。zswap の中の分も含む
     pub swap_current: u64,
+    /// これまでで一番多く RAM を使ったときの量（memory.peak、カーネル 5.19 以降。無ければ 0）
+    pub peak: u64,
     pub max: Option<Limit>,
     pub swap_max: Option<Limit>,
     /// memory.stat の中身（anon, inactive_anon, zswap, zswapped, workingset_refault_anon など）
@@ -203,6 +205,7 @@ pub fn snapshot(cg: &Path) -> io::Result<MemorySnapshot> {
     Ok(MemorySnapshot {
         current: read_u64(&cg.join("memory.current")),
         swap_current: read_u64(&cg.join("memory.swap.current")),
+        peak: read_u64(&cg.join("memory.peak")),
         max: fs::read_to_string(cg.join("memory.max")).ok().and_then(|s| parse_limit(&s)),
         swap_max: fs::read_to_string(cg.join("memory.swap.max")).ok().and_then(|s| parse_limit(&s)),
         stat: parse_kv(&fs::read_to_string(cg.join("memory.stat"))?),

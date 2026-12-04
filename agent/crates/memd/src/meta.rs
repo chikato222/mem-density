@@ -1,8 +1,11 @@
 //! Pod の名前・名前空間・注釈を調べる。
 //!
 //! cgroup のフォルダには Pod の UID しか書かれていないので、「どの名前空間の何という Pod か」は
-//! Kubernetes に聞く必要がある。段階1では `kubectl get pods -A -o json` を呼ぶだけにして、
-//! 段階1の S8 で kube-rs（API を直接読む）に置き換える。
+//! Kubernetes に聞く必要がある。
+//!
+//! 既定では kube-rs で API サーバーに直接聞く（DaemonSet の中ならサービスアカウント、
+//! ノードの上なら KUBECONFIG を使う）。環境変数 NODE_NAME があれば、そのノードの Pod だけを聞く。
+//! 環境変数 KUBECTL を設定したときだけ、昔の方法（`kubectl get pods -A -o json`）を使う。
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -39,9 +42,58 @@ pub fn parse_pod_list(json: &str) -> Result<MetaMap, String> {
     Ok(map)
 }
 
-/// kubectl を呼んで表を作る。KUBECTL 環境変数でコマンドを変えられる（k3s なら "k3s kubectl" も可）。
+/// Pod の情報を取る。KUBECTL が設定されていれば kubectl、なければ kube-rs。
 pub fn fetch() -> Result<MetaMap, String> {
-    let cmd = std::env::var("KUBECTL").unwrap_or_else(|_| "kubectl".into());
+    match std::env::var("KUBECTL") {
+        Ok(cmd) => fetch_kubectl(&cmd),
+        Err(_) => fetch_api(),
+    }
+}
+
+/// kube-rs で API サーバーに聞く。
+fn fetch_api() -> Result<MetaMap, String> {
+    use k8s_openapi::api::core::v1::Pod;
+    use kube::api::{Api, ListParams};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio を起動できません: {e}"))?;
+    rt.block_on(async {
+        let client = kube::Client::try_default()
+            .await
+            .map_err(|e| format!("Kubernetes に接続できません（KUBECONFIG を確認）: {e}"))?;
+        let mut lp = ListParams::default();
+        if let Ok(node) = std::env::var("NODE_NAME") {
+            lp = lp.fields(&format!("spec.nodeName={node}"));
+        }
+        let list = Api::<Pod>::all(client)
+            .list(&lp)
+            .await
+            .map_err(|e| format!("Pod の一覧を取れません: {e}"))?;
+        Ok(from_pods(&list.items))
+    })
+}
+
+/// kube-rs の Pod から表を作る。
+pub fn from_pods(pods: &[k8s_openapi::api::core::v1::Pod]) -> MetaMap {
+    let mut map = MetaMap::new();
+    for p in pods {
+        let m = &p.metadata;
+        let (Some(uid), Some(ns), Some(name)) = (&m.uid, &m.namespace, &m.name) else {
+            continue;
+        };
+        let opted_out = m
+            .annotations
+            .as_ref()
+            .and_then(|a| a.get(OPT_OUT_ANNOTATION))
+            .is_some_and(|v| v.eq_ignore_ascii_case("off"));
+        map.insert(uid.clone(), PodMeta { namespace: ns.clone(), name: name.clone(), opted_out });
+    }
+    map
+}
+
+/// kubectl を呼んで表を作る（KUBECTL="k3s kubectl" のようにコマンドを指定）。
+fn fetch_kubectl(cmd: &str) -> Result<MetaMap, String> {
     let mut parts = cmd.split_whitespace();
     let prog = parts.next().ok_or("KUBECTL が空です")?;
     let out = Command::new(prog)
@@ -92,6 +144,13 @@ mod tests {
         assert!(!is_excluded(m.get("aa-1"), &ns()));
         assert!(is_excluded(m.get("cc-3"), &ns()));
         assert!(is_excluded(m.get("zz-unknown"), &ns()));
+    }
+
+    #[test]
+    fn kube_rs_pods_give_the_same_table() {
+        let v: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+        let pods: Vec<k8s_openapi::api::core::v1::Pod> = serde_json::from_value(v["items"].clone()).unwrap();
+        assert_eq!(from_pods(&pods), parse_pod_list(SAMPLE).unwrap());
     }
 
     #[test]

@@ -1,0 +1,78 @@
+# memd を各ノードで1つずつ常駐させる（DaemonSet）。
+# 段階1では、イメージを作らずに「ノードに置いた memd の実行ファイル」を使う（/opt/memd/memd）。
+# 置き方は lab/sprint8/README.md。※ メモリ実験は必ず VM の中で。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mem-density
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: memd
+  namespace: mem-density
+---
+# memd が見るのは Pod の名前・名前空間・注釈だけ。読む権限だけを渡す
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: memd
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: memd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: memd
+subjects:
+  - kind: ServiceAccount
+    name: memd
+    namespace: mem-density
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: memd
+  namespace: mem-density
+  labels: {app: memd}
+spec:
+  selector:
+    matchLabels: {app: memd}
+  template:
+    metadata:
+      labels: {app: memd}
+    spec:
+      serviceAccountName: memd
+      tolerations:
+        - operator: Exists          # どのノードにも置く
+      containers:
+        - name: memd
+          # 実行ファイルはノードから借りるので、ノードと同じ Ubuntu 24.04 を使う（glibc を合わせるため）
+          image: ubuntu:24.04
+          command: ["/opt/memd/memd"]
+          # 自分自身（mem-density 名前空間）も追い出しの対象から外す
+          args: ["run", "--root", "/host/cgroup", "--exclude-ns", "mem-density"]
+          env:
+            - name: NODE_NAME       # このノードの Pod だけを Kubernetes に聞く
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
+          securityContext:
+            # /sys/fs/cgroup の memory.reclaim に書くために必要（コンテナの中の cgroup は普通は読み取り専用）
+            privileged: true
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: cgroup, mountPath: /host/cgroup}
+            - {name: bin, mountPath: /opt/memd, readOnly: true}
+      volumes:
+        - name: cgroup
+          hostPath: {path: /sys/fs/cgroup, type: Directory}
+        - name: bin
+          hostPath: {path: /opt/memd, type: Directory}

@@ -1,7 +1,8 @@
 # memd（ノードエージェント、段階1）
 
 Pod ごとのメモリを見て、冷えた部分を**先に**zswap / swap へ追い出すプログラムです。
-設計は [ADR-0007](../docs/adr/0007-node-agent-mvp.md)（考え方）と [ADR-0008](../docs/adr/0008-safety-and-actuation.md)（安全装置と run）。
+設計は [ADR-0007](../docs/adr/0007-node-agent-mvp.md)（考え方）、[ADR-0008](../docs/adr/0008-safety-and-actuation.md)（安全装置と run）、[ADR-0009](../docs/adr/0009-daemonset.md)（常駐化）。
+Kubernetes の上で常駐させる手順は [lab/sprint8](../lab/sprint8/README.md)。
 
 ## 中身
 | フォルダ | 役割 |
@@ -10,7 +11,7 @@ Pod ごとのメモリを見て、冷えた部分を**先に**zswap / swap へ�
 | `crates/policy` | 「どの Pod から何MB追い出すか」の計算だけ。ファイルに触らないのでテストしやすい |
 | `crates/memd` | コマンド本体（`meta.rs` は Pod の名前・名前空間・注釈を調べる部分） |
 
-外部ライブラリは JSON を読む serde_json だけです。
+外部ライブラリは kube-rs（Kubernetes の API）、tokio、serde_json です。
 
 ## 使い方（必ず VM の中で）
 ```bash
@@ -28,7 +29,9 @@ sudo ./target/release/memd run         # 5秒ごとにくり返す（Ctrl+C で�
 ```
 
 **触らない Pod**：kube-system などの名前空間、注釈 `mem-density.io/reclaim: "off"` の Pod、名前が分からない Pod。
-Pod の名前は `kubectl get pods -A -o json` で調べます（`KUBECTL="k3s kubectl"` のように変更可）。
+Pod の名前は kube-rs で Kubernetes の API から読みます（ノードの上では `export KUBECONFIG=/etc/rancher/k3s/k3s.yaml`）。
+`KUBECTL=kubectl` を設定すると、従来どおり kubectl を呼ぶ方式になります。
+Pod ごとに、一番多く使ったとき（memory.peak）の 30% までは RAM に残します。
 
 ## 自分で試せる小さな実験
 1. `lab/sprint3/bench.sh` などで sandbox Pod を 14 個動かす。
