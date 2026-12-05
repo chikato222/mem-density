@@ -94,6 +94,10 @@ fn state(p: &PodCgroup, s: &MemorySnapshot, metas: &MetaMap, args: &Args, backin
         qos: qos(p.qos),
         current: s.current,
         peak: s.peak,
+        swap_room: match s.swap_max {
+            Some(cgroupfs::Limit::Bytes(m)) => Some(m.saturating_sub(s.swap_current)),
+            _ => None,
+        },
         psi_some: s.pressure.some.avg10,
         opted_out: m.is_some_and(|m| m.opted_out),
         excluded: meta::is_excluded(m, &args.excluded_ns),

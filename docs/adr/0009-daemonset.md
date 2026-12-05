@@ -31,3 +31,9 @@ S6〜S7 で memd が安全にメモリを減らせることは確かめた（[S7
 
 ## 見直す条件
 - DaemonSet の memd が、ノードの上で直接動かしたときと違う数字を出すとき
+
+## 追記（2026-12-05）：swap の余地が無い Pod は触らない（SwapFull）
+request を 96Mi に下げると、LimitedSwap の Pod ごとの swap 上限が約103MB に下がり、Pod はすでに上限近くまで swap を使っていた。
+その状態で memory.reclaim に書くと、カーネルは無名メモリを swap に出せず、代わりに**ファイルキャッシュ（Python やライブラリのコード）を捨てる**（推定）。
+すぐ読み直しになり、ノード全体の PSI full が 30〜40% になって p99 が 120〜350ms に悪化した。
+→ `memory.swap.max − memory.swap.current` が 16MB 未満の Pod は触らない。1回の量も、その余地の半分までにする。
