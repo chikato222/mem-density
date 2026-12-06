@@ -7,10 +7,14 @@
 //!                [--step-ratio 0.02] [--max-step-mb 32]   （--step-ratio などは plan にも効く）
 //!                               実際に memory.reclaim へ書く。1回ごとに JSON を1行出す。
 //!                               ※ メモリ実験は必ず VM の中で。自分の PC では動かさない。
+//!                [--lend-swap] [--state FILE] [--meminfo FILE]
+//!                               --lend-swap：余っている swap をコンテナに貸す（段階2、ADR-0011）
+//!   memd restore [--state FILE]  貸した swap の上限をすべて、もとの値に戻す
 //!
 //! Pod の名前空間・名前・注釈は `kubectl get pods -A -o json` で調べる（KUBECTL 環境変数で変更可）。
 //! 分からない Pod、kube-system などの名前空間、注釈 `mem-density.io/reclaim: "off"` の Pod には触らない。
 
+mod lend;
 mod meta;
 
 /// println! の代わり。`memd plan | head` のように読み手が先に閉じても panic せず、静かに終わる。
@@ -25,7 +29,7 @@ macro_rules! out {
 
 use cgroupfs::{reclaim, snapshot, CgroupRoot, MemorySnapshot, PodCgroup, Qos as CQos};
 use meta::{MetaMap, PodMeta};
-use policy::{decide, Config, Decision, PodState, Qos};
+use policy::{decide, Config, Decision, PodState, Qos, SwapConfig};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -45,6 +49,9 @@ struct Args {
     max_total: u64,
     excluded_ns: Vec<String>,
     cfg: Config,
+    lend_swap: bool,
+    state: PathBuf,
+    meminfo: PathBuf,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -70,6 +77,9 @@ fn parse_args() -> Result<Args, String> {
         max_total: num("--max-total-mb", 256)? << 20,
         excluded_ns,
         cfg,
+        lend_swap: a.iter().any(|x| x == "--lend-swap"),
+        state: PathBuf::from(val("--state").unwrap_or_else(|| "/run/mem-density/swap-base.tsv".into())),
+        meminfo: PathBuf::from(val("--meminfo").unwrap_or_else(|| "/proc/meminfo".into())),
     })
 }
 
@@ -121,7 +131,8 @@ fn main() -> ExitCode {
     let result = match args.cmd.as_str() {
         "observe" | "plan" => show(&cg, &args),
         "run" => run(&cg, &args),
-        _ => Err("使い方: memd observe|plan|run [--root DIR] （詳しくは agent/README.md）".into()),
+        "restore" => lend::restore(&args.state).map(|n| out!("{n} 個のコンテナの swap 上限を、もとの値に戻しました")),
+        _ => Err("使い方: memd observe|plan|run|restore [--root DIR] （詳しくは agent/README.md）".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -192,6 +203,10 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
     let mut metas = load_meta();
     let mut meta_at = Instant::now();
     let mut backoff: HashMap<String, u32> = HashMap::new();
+    let mut lender = args.lend_swap.then(|| {
+        let c = SwapConfig { pod_psi_target: cfg.pod_psi_target, node_full_stop: cfg.node_full_stop, ..SwapConfig::default() };
+        lend::Lender::load(c, args.meminfo.clone(), args.state.clone())
+    });
     loop {
         let tick = Instant::now();
         if tick.duration_since(meta_at) >= META_REFRESH {
@@ -214,6 +229,22 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
                 continue;
             }
         };
+        // 先に swap を貸す（貸した分は、このあとの回収で使える余地になる）
+        let lent = lender.as_mut().map(|l| {
+            let snaps: Vec<_> = list.iter().map(|p| (p, snapshot(&p.path).ok())).collect();
+            let input: Vec<_> = snaps
+                .iter()
+                .filter_map(|(p, s)| {
+                    let s = s.as_ref()?;
+                    let m = metas.get(&p.uid);
+                    let ok = p.qos == CQos::Burstable
+                        && !m.is_some_and(|m| m.opted_out)
+                        && !meta::is_excluded(m, &args.excluded_ns);
+                    Some((*p, s.pressure.some.avg10, ok))
+                })
+                .collect();
+            l.tick(node.full.avg10, &input)
+        });
         let (mut asked, mut done, mut acted, mut failed) = (0u64, 0u64, 0u32, 0u32);
         let mut skips: HashMap<String, u32> = HashMap::new();
         for p in list {
@@ -245,18 +276,26 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
             }
         }
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-        out!(
-            "{}",
-            serde_json::json!({
-                "t": (t * 10.0).round() / 10.0,
-                "node_psi_some": node.some.avg10, "node_psi_full": node.full.avg10,
-                "pods_acted": acted, "pods_failed": failed,
-                "asked_mb": (asked as f64 / MB * 10.0).round() / 10.0,
-                "reclaimed_mb": (done as f64 / MB * 10.0).round() / 10.0,
-                "skips": skips,
-                "took_ms": tick.elapsed().as_millis() as u64,
-            })
-        );
+        let mut line = serde_json::json!({
+            "t": (t * 10.0).round() / 10.0,
+            "node_psi_some": node.some.avg10, "node_psi_full": node.full.avg10,
+            "pods_acted": acted, "pods_failed": failed,
+            "asked_mb": (asked as f64 / MB * 10.0).round() / 10.0,
+            "reclaimed_mb": (done as f64 / MB * 10.0).round() / 10.0,
+            "skips": skips,
+            "took_ms": tick.elapsed().as_millis() as u64,
+        });
+        match lent {
+            Some(Ok(l)) => {
+                line["swap_lent_mb"] = ((l.lent as f64 / MB * 10.0).round() / 10.0).into();
+                line["swap_raised"] = l.raised.into();
+                line["swap_lowered"] = l.lowered.into();
+                line["swap_failed"] = l.failed.into();
+            }
+            Some(Err(e)) => line["swap_lend_error"] = e.into(),
+            None => {}
+        }
+        out!("{line}");
         if args.once {
             return Ok(());
         }
