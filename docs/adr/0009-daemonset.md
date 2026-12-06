@@ -37,3 +37,9 @@ request を 96Mi に下げると、LimitedSwap の Pod ごとの swap 上限が�
 その状態で memory.reclaim に書くと、カーネルは無名メモリを swap に出せず、代わりに**ファイルキャッシュ（Python やライブラリのコード）を捨てる**（推定）。
 すぐ読み直しになり、ノード全体の PSI full が 30〜40% になって p99 が 120〜350ms に悪化した。
 → `memory.swap.max − memory.swap.current` が 16MB 未満の Pod は触らない。1回の量も、その余地の半分までにする。
+
+追記（2026-12-06）：VM で確かめると、LimitedSwap の swap 上限は Pod の cgroup ではなく**コンテナの cgroup（cri-containerd-*.scope）**に付いていた
+（Pod の cgroup は max）。そのため最初の SwapFull は効いていなかった。Pod 直下のコンテナのうち上限があるものの「上限 − 使用量」を合計して判断するよう直した。
+
+### 追記（2026-12-06）：起動直後の panic
+kube-rs を `default-features = false` で入れたため、rustls が使う暗号方式（ring か aws-lc-rs）が1つも選ばれず、API サーバーにつなぐ前に panic していた。kube の `ring` 機能を足して直した。単体テストは通信しないので見逃していた。そのため、HTTPS クライアントを作るだけのテスト（`https_client_builds`）を足した。

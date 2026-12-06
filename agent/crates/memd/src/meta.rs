@@ -125,6 +125,17 @@ mod tests {
       {"metadata":{"uid":"cc-3","namespace":"kube-system","name":"coredns-x"}}
     ]}"#;
 
+    /// 2026-12-06 の不具合の再発防止：rustls の暗号方式（ring）が選ばれていないと、
+    /// HTTPS のクライアントを作る時点で panic した。接続はせず、作れることだけ確かめる。
+    #[test]
+    fn https_client_builds() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let cfg = kube::Config::new("https://127.0.0.1:6443".parse().unwrap());
+            kube::Client::try_from(cfg).expect("HTTPS クライアントを作れること");
+        });
+    }
+
     fn ns() -> Vec<String> {
         DEFAULT_EXCLUDED_NS.iter().map(|s| s.to_string()).collect()
     }
