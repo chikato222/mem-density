@@ -6,7 +6,7 @@ Kubernetes ノードのメモリ使用を最小化し、同じハードでより
 
 ## ロードマップ
 0. VM 上の k3s 検証環境とベンチマーク ← 完了（ベースライン：NoSwap 14 Pod / LimitedSwap 17 Pod、[結果](lab/sprint4/results-2026-12-04.md)）
-1. ノードエージェント MVP（cgroup v2 のファイル操作のみ） ← 設計済み・骨組みあり（[ADR-0007](docs/adr/0007-node-agent-mvp.md)、[agent/](agent/README.md)）
+1. ノードエージェント MVP（cgroup v2 のファイル操作のみ） ← 完了（メモリ 8〜13% 減・p99 ほぼ同じ・DaemonSet で常駐。密度は 96Mi で 26 Pod のまま、[完了レポート](docs/stage1-report.md)）
 2. eBPF（Aya）観測と学習型ポリシー
 3. クラスタコントローラーと節約額ダッシュボード
 
