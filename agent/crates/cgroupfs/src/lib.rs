@@ -181,6 +181,8 @@ pub struct MemorySnapshot {
     pub current: u64,
     /// swap に出ている量（memory.swap.current）。zswap の中の分も含む
     pub swap_current: u64,
+    /// これまでで一番多く RAM を使ったときの量（memory.peak、カーネル 5.19 以降。無ければ 0）
+    pub peak: u64,
     pub max: Option<Limit>,
     pub swap_max: Option<Limit>,
     /// memory.stat の中身（anon, inactive_anon, zswap, zswapped, workingset_refault_anon など）
@@ -203,11 +205,35 @@ pub fn snapshot(cg: &Path) -> io::Result<MemorySnapshot> {
     Ok(MemorySnapshot {
         current: read_u64(&cg.join("memory.current")),
         swap_current: read_u64(&cg.join("memory.swap.current")),
+        peak: read_u64(&cg.join("memory.peak")),
         max: fs::read_to_string(cg.join("memory.max")).ok().and_then(|s| parse_limit(&s)),
         swap_max: fs::read_to_string(cg.join("memory.swap.max")).ok().and_then(|s| parse_limit(&s)),
         stat: parse_kv(&fs::read_to_string(cg.join("memory.stat"))?),
         pressure: parse_pressure(&fs::read_to_string(cg.join("memory.pressure")).unwrap_or_default()),
     })
+}
+
+/// この cgroup と、その直下の子（コンテナ）の中で、swap にまだ出せる量。
+/// LimitedSwap は swap の上限を Pod ではなく**コンテナの cgroup** に付けるので、子も見る。
+/// 上限が付いている所だけ「上限 − 使用量」を足す（pause コンテナなど上限なしは数えない）。
+/// どこにも上限が無ければ None（＝swap の上限なし）。
+pub fn swap_room(cg: &Path) -> Option<u64> {
+    let room = |d: &Path| match fs::read_to_string(d.join("memory.swap.max")).ok().and_then(|s| parse_limit(&s)) {
+        Some(Limit::Bytes(m)) => Some(m.saturating_sub(read_u64(&d.join("memory.swap.current")))),
+        _ => None,
+    };
+    if let Some(r) = room(cg) {
+        return Some(r);
+    }
+    let mut total: Option<u64> = None;
+    for e in fs::read_dir(cg).ok()?.flatten() {
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if let Some(r) = room(&e.path()) {
+                total = Some(total.unwrap_or(0) + r);
+            }
+        }
+    }
+    total
 }
 
 /// `memory.reclaim` に書いて、この cgroup から `bytes` バイト分の冷えたメモリを追い出すようカーネルに頼む。
@@ -235,6 +261,23 @@ mod tests {
         );
         assert_eq!(p.some.avg10, 4.82);
         assert_eq!(p.full.total_us, 3779);
+    }
+
+    #[test]
+    fn swap_room_reads_container_children() {
+        let r = tmpdir("swaproom");
+        let pod = r.join("pod");
+        let app = pod.join("cri-containerd-app.scope");
+        let pause = pod.join("cri-containerd-pause.scope");
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&pause).unwrap();
+        fs::write(pod.join("memory.swap.max"), "max\n").unwrap();
+        fs::write(app.join("memory.swap.max"), "104857600\n").unwrap();
+        fs::write(app.join("memory.swap.current"), "94371840\n").unwrap();
+        fs::write(pause.join("memory.swap.max"), "max\n").unwrap();
+        assert_eq!(swap_room(&pod), Some(10 << 20));
+        fs::write(app.join("memory.swap.max"), "max\n").unwrap();
+        assert_eq!(swap_room(&pod), None);
     }
 
     #[test]

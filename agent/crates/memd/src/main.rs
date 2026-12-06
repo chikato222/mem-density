@@ -93,6 +93,8 @@ fn state(p: &PodCgroup, s: &MemorySnapshot, metas: &MetaMap, args: &Args, backin
     PodState {
         qos: qos(p.qos),
         current: s.current,
+        peak: s.peak,
+        swap_room: cgroupfs::swap_room(&p.path),
         psi_some: s.pressure.some.avg10,
         opted_out: m.is_some_and(|m| m.opted_out),
         excluded: meta::is_excluded(m, &args.excluded_ns),

@@ -29,6 +29,11 @@ pub struct Config {
     pub max_step: u64,
     /// これより小さい Pod は触らない（バイト）
     pub min_current: u64,
+    /// Pod ごとの下限：一番多く使ったとき（peak）のこの割合までは RAM に残す。
+    /// 追い出しすぎて、Pod が動くたびに読み戻すことになるのを防ぐ
+    pub min_keep_ratio: f64,
+    /// swap にこれだけ余地が無い Pod は触らない（バイト）
+    pub min_swap_room: u64,
 }
 
 impl Default for Config {
@@ -39,6 +44,8 @@ impl Default for Config {
             step_ratio: 0.02,
             max_step: 32 << 20,
             min_current: 64 << 20,
+            min_keep_ratio: 0.3,
+            min_swap_room: 16 << 20,
         }
     }
 }
@@ -56,6 +63,10 @@ pub struct PodState {
     pub qos: Qos,
     /// 今 RAM で使っている量（memory.current）
     pub current: u64,
+    /// これまでで一番多く使った量（memory.peak）。分からなければ 0
+    pub peak: u64,
+    /// swap にまだ出せる量（memory.swap.max − memory.swap.current）。上限なしなら None
+    pub swap_room: Option<u64>,
     /// その Pod の PSI some avg10（%）
     pub psi_some: f64,
     /// 利用者が「触らないで」と指定した Pod（注釈 `mem-density.io/reclaim: "off"`）
@@ -84,6 +95,11 @@ pub enum Reason {
     /// 前回追い出せなかったので休憩中（swap の上限に届いたなど）
     BackingOff,
     TooSmall,
+    /// もう下限（peak × min_keep_ratio）まで減っている
+    AtFloor,
+    /// この Pod の swap が上限に近い。追い出すと、無名メモリの代わりにファイルキャッシュ
+    /// （プログラム本体やライブラリ）が捨てられ、すぐ読み直しになって逆に遅くなる
+    SwapFull,
     /// ノード全体が苦しい。追い出し自体が負担になるので休む
     NodeUnderPressure,
     /// この Pod が待たされ始めている。追い出しすぎ
@@ -118,7 +134,20 @@ pub fn decide(cfg: &Config, node_psi_full: f64, pod: &PodState) -> Decision {
     // 目標までの余裕（1.0 = 待ち時間ゼロ、0.0 = 目標ちょうど）に比例して追い出す
     let headroom = 1.0 - pod.psi_some / cfg.pod_psi_target;
     let bytes = (pod.current as f64 * cfg.step_ratio * headroom) as u64;
-    let bytes = bytes.min(cfg.max_step) / PAGE * PAGE;
+    // 下限より下には減らさない
+    let floor = (pod.peak as f64 * cfg.min_keep_ratio) as u64;
+    if pod.current <= floor {
+        return Decision::Skip(Reason::AtFloor);
+    }
+    let mut bytes = bytes.min(cfg.max_step).min(pod.current - floor);
+    // swap に出せる余地の半分まで（ぎりぎりまで詰めない）
+    if let Some(room) = pod.swap_room {
+        if room < cfg.min_swap_room {
+            return Decision::Skip(Reason::SwapFull);
+        }
+        bytes = bytes.min(room / 2);
+    }
+    let bytes = bytes / PAGE * PAGE;
     if bytes < PAGE {
         Decision::Skip(Reason::PodPressure)
     } else {
@@ -135,6 +164,8 @@ mod tests {
         PodState {
             qos: Qos::Burstable,
             current: current_mb * MB,
+            peak: 0,
+            swap_room: None,
             psi_some: psi,
             opted_out: false,
             excluded: false,
@@ -193,6 +224,28 @@ mod tests {
         assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Skip(Reason::Excluded));
         let p = PodState { backing_off: true, ..pod(200, 0.0) };
         assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Skip(Reason::BackingOff));
+    }
+
+    #[test]
+    fn never_goes_below_floor() {
+        // peak 300MB × 0.3 = 90MB が下限。今 91MB → 2%（約1.8MB）ではなく、下限までの 1MB だけ
+        let p = PodState { peak: 300 * MB, ..pod(91, 0.0) };
+        assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Reclaim(MB));
+        let p = PodState { peak: 300 * MB, ..pod(90, 0.0) };
+        assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Skip(Reason::AtFloor));
+    }
+
+    #[test]
+    fn swap_full_pod_is_left_alone() {
+        // swap の余地が 10MB しかない → 触らない（ファイルキャッシュを捨てさせない）
+        let p = PodState { swap_room: Some(10 * MB), ..pod(200, 0.0) };
+        assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Skip(Reason::SwapFull));
+        // 余地 40MB → 4MB（2%）と 20MB（余地の半分）の小さい方 = 4MB
+        let p = PodState { swap_room: Some(40 * MB), ..pod(200, 0.0) };
+        assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Reclaim(4 * MB));
+        // 800MB の Pod（2% = 16MB）でも、余地 16MB なら半分の 8MB まで
+        let p = PodState { swap_room: Some(16 * MB), ..pod(800, 0.0) };
+        assert_eq!(decide(&Config::default(), 0.0, &p), Decision::Reclaim(8 * MB));
     }
 
     #[test]

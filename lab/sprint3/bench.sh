@@ -10,6 +10,8 @@ N=${1:?Pod数を指定してください}; DUR=${2:-60}; RATE=${3:-20}; LABEL=${
 SETTLE=${SETTLE:-30}; FILL=${FILL:-zero}
 # P_COLD: 1リクエストが冷えたメモリ（COLD）に触る確率（sandbox_server.py 参照）
 P_COLD=${P_COLD:-0.02}
+# REQUEST: 1 Pod の memory request（予約量）。小さくすると、スケジューラが多くの Pod を置ける
+REQUEST=${REQUEST:-128Mi}
 HERE=$(cd "$(dirname "$0")" && pwd); OUT="$HERE/results"; mkdir -p "$OUT"
 TMP=$(mktemp -d); SAMPLER=
 # 後片付け。ここで失敗しても ERR（＝失敗の記録）が起きないよう、先に ERR を外して、どの命令も必ず成功させる
@@ -35,6 +37,7 @@ kubectl -n bench create configmap sandbox-code --from-file="$HERE/sandbox_server
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl apply -f "$HERE/sandbox.yaml" >/dev/null
 kubectl -n bench set env deployment/sandbox FILL="$FILL" P_COLD="$P_COLD" >/dev/null
+kubectl -n bench set resources deployment/sandbox --requests=memory="$REQUEST" >/dev/null
 kubectl -n bench scale deployment sandbox --replicas="$N" >/dev/null
 # 全部が準備完了になるまで最大5分待つ（メモリ不足で起動できない Pod があっても先へ進む）
 kubectl -n bench rollout status deployment sandbox --timeout=300s || echo "  （一部の Pod が準備完了になりませんでした）"
@@ -57,10 +60,10 @@ kill $SAMPLER 2>/dev/null || true; SAMPLER=
 
 echo "== 4. まとめ =="
 kubectl -n bench get pods -l app=sandbox -o json > "$TMP/pods.json"
-python3 - "$TMP" "$N" "$LABEL" "$SWAP_BEHAVIOR" "$SETTLE" "$FILL" "$P_COLD" <<'PY' | tee -a "$OUT/bench.jsonl"
+python3 - "$TMP" "$N" "$LABEL" "$SWAP_BEHAVIOR" "$SETTLE" "$FILL" "$P_COLD" "$REQUEST" <<'PY' | tee -a "$OUT/bench.jsonl"
 import json, sys, time
 tmp, n, label, behavior = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
-settle, fill, p_cold = int(sys.argv[5]), sys.argv[6], float(sys.argv[7])
+settle, fill, p_cold, request = int(sys.argv[5]), sys.argv[6], float(sys.argv[7]), sys.argv[8]
 ms = [json.loads(l) for l in open(f"{tmp}/metrics.jsonl") if l.strip()]
 before = json.load(open(f"{tmp}/before.json"))
 load = json.load(open(f"{tmp}/load.json"))
@@ -71,7 +74,7 @@ oom = sum(1 for p in pods for c in p["status"].get("containerStatuses",[])
           for st in (c.get("lastState",{}), c.get("state",{}))
           if st.get("terminated",{}).get("reason")=="OOMKilled")
 mx = lambda k: max((m[k] for m in ms), default=None)
-print(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "swap_behavior": behavior, "settle_s": settle, "fill": fill, "p_cold": p_cold,
+print(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "label": label, "swap_behavior": behavior, "settle_s": settle, "fill": fill, "p_cold": p_cold, "request": request,
   "pods_wanted": n, "pods_ready": ready, "restarts": restarts, "oom_killed": oom,
   "used_mb_max": mx("used_mb"), "total_mb": ms[0]["total_mb"] if ms else None,
   "swap_mb_max": mx("swap_mb"), "swap_mb_before": before["swap_mb"],
