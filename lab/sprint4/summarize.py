@@ -20,12 +20,18 @@ def med(rs, k):
     v = [r[k] for r in rs if r.get(k) is not None]
     return round(statistics.median(v), 1) if v else None
 
+def row_fails(r):
+    k = r.get("errors", 0) + r.get("oom_killed", 0) + r.get("restarts", 0) + (r["pods_wanted"] - r.get("pods_ready", 0))
+    # failed が付いた回（bench の途中失敗や、compare.sh で memd が途中で止まった回）は、
+    # 数値が正常に見えても最低1件の失敗として数える。中央値から外すだけだと、残りの回だけで OK になってしまうため
+    return max(k, 1) if r.get("failed") else k
+
 print(f"# ベースライン（{label}、各条件の中央値、p99 上限 {slo:.0f}ms）\n")
 print("| swap | Pod | 回数 | Ready | 使用MB | swap増MB | zswap前MB | zswap後MB | PSI full | p50 ms | p90 ms | p99 ms | p99.9 ms | 失敗 | 判定 |")
 print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 best = {}
 for (b, n), rs in sorted(g.items()):
-    fails = sum(r.get("errors", 0) + r.get("oom_killed", 0) + r.get("restarts", 0) + (r["pods_wanted"] - r.get("pods_ready", 0)) for r in rs)
+    fails = sum(row_fails(r) for r in rs)
     p99 = med(rs, "p99_ms")
     ok = fails == 0 and p99 is not None and p99 <= slo
     if ok: best[b] = max(best.get(b, 0), n)
