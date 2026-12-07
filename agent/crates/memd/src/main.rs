@@ -10,12 +10,14 @@
 //!                [--lend-swap] [--state FILE] [--meminfo FILE]
 //!                               --lend-swap：余っている swap をコンテナに貸す（段階2、ADR-0011）
 //!   memd restore [--state FILE]  貸した swap の上限をすべて、もとの値に戻す
+//!                               （memd run も、止めたとき・--lend-swap なしで起動したときに同じことをする）
 //!
 //! Pod の名前空間・名前・注釈は `kubectl get pods -A -o json` で調べる（KUBECTL 環境変数で変更可）。
 //! 分からない Pod、kube-system などの名前空間、注釈 `mem-density.io/reclaim: "off"` の Pod には触らない。
 
 mod lend;
 mod meta;
+mod stop;
 
 /// println! の代わり。`memd plan | head` のように読み手が先に閉じても panic せず、静かに終わる。
 macro_rules! out {
@@ -112,6 +114,19 @@ fn state(p: &PodCgroup, s: &MemorySnapshot, metas: &MetaMap, args: &Args, backin
     }
 }
 
+/// swap を貸してよいコンテナか：Burstable で、注釈 off・除外する名前空間・分からない Pod ではない。
+fn lend_eligible(q: CQos, m: Option<&PodMeta>, excluded_ns: &[String]) -> bool {
+    q == CQos::Burstable && !m.is_some_and(|m| m.opted_out) && !meta::is_excluded(m, excluded_ns)
+}
+
+/// 貸した上限をもとの値に戻して、その結果を JSON の1行にする。
+fn restore_line(state: &std::path::Path) -> serde_json::Value {
+    match lend::restore(state) {
+        Ok(n) => serde_json::json!({ "swap_restored": n }),
+        Err(e) => serde_json::json!({ "swap_restore_error": e }),
+    }
+}
+
 fn load_meta() -> MetaMap {
     meta::fetch().unwrap_or_else(|e| {
         eprintln!("注意: Pod の情報を取れませんでした。全 Pod を「分からない」として触りません（{e}）");
@@ -203,11 +218,23 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
     let mut metas = load_meta();
     let mut meta_at = Instant::now();
     let mut backoff: HashMap<String, u32> = HashMap::new();
+    stop::install();
+    // 貸し出し off で起動したら、前に貸した分（状態ファイルに残っているもの）を戻しておく
+    if !args.lend_swap && args.state.exists() {
+        out!("{}", restore_line(&args.state));
+    }
     let mut lender = args.lend_swap.then(|| {
         let c = SwapConfig { pod_psi_target: cfg.pod_psi_target, node_full_stop: cfg.node_full_stop, ..SwapConfig::default() };
         lend::Lender::load(c, args.meminfo.clone(), args.state.clone())
     });
     loop {
+        if stop::requested() {
+            // 止めるときは、貸した上限をもとの値に戻してから終わる
+            if args.lend_swap {
+                out!("{}", restore_line(&args.state));
+            }
+            return Ok(());
+        }
         let tick = Instant::now();
         if tick.duration_since(meta_at) >= META_REFRESH {
             // 取れなかったときは前の表を使い続ける（新しい Pod は「分からない」ので触らない）
@@ -225,7 +252,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
                 if args.once {
                     return Err(why);
                 }
-                std::thread::sleep(args.interval.saturating_sub(tick.elapsed()));
+                stop::nap(args.interval.saturating_sub(tick.elapsed()));
                 continue;
             }
         };
@@ -236,10 +263,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
                 .iter()
                 .filter_map(|(p, s)| {
                     let s = s.as_ref()?;
-                    let m = metas.get(&p.uid);
-                    let ok = p.qos == CQos::Burstable
-                        && !m.is_some_and(|m| m.opted_out)
-                        && !meta::is_excluded(m, &args.excluded_ns);
+                    let ok = lend_eligible(p.qos, metas.get(&p.uid), &args.excluded_ns);
                     Some((*p, s.pressure.some.avg10, ok))
                 })
                 .collect();
@@ -291,6 +315,9 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
                 line["swap_raised"] = l.raised.into();
                 line["swap_lowered"] = l.lowered.into();
                 line["swap_failed"] = l.failed.into();
+                if let Some(e) = l.state_error {
+                    line["swap_state_error"] = e.into();
+                }
             }
             Some(Err(e)) => line["swap_lend_error"] = e.into(),
             None => {}
@@ -299,6 +326,25 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
         if args.once {
             return Ok(());
         }
-        std::thread::sleep(args.interval.saturating_sub(tick.elapsed()));
+        stop::nap(args.interval.saturating_sub(tick.elapsed()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pm(ns: &str, opted_out: bool) -> PodMeta {
+        PodMeta { namespace: ns.into(), name: "p".into(), opted_out }
+    }
+
+    #[test]
+    fn lends_only_to_known_burstable_pods_not_opted_out_or_excluded() {
+        let ex = vec!["kube-system".to_string()];
+        assert!(lend_eligible(CQos::Burstable, Some(&pm("bench", false)), &ex));
+        assert!(!lend_eligible(CQos::Burstable, Some(&pm("bench", true)), &ex)); // 注釈 off
+        assert!(!lend_eligible(CQos::Burstable, Some(&pm("kube-system", false)), &ex)); // 除外
+        assert!(!lend_eligible(CQos::Burstable, None, &ex)); // 分からない Pod
+        assert!(!lend_eligible(CQos::Guaranteed, Some(&pm("bench", false)), &ex));
     }
 }

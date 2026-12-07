@@ -228,7 +228,7 @@ pub fn swap_plan(cfg: &SwapConfig, node_psi_full: f64, node: NodeSwap, boxes: &[
         }
         if !b.eligible {
             next[i] = b.base;
-        } else if b.max - b.current > 2 * cfg.low_room + cfg.step {
+        } else if b.max.saturating_sub(b.current) > 2 * cfg.low_room + cfg.step {
             next[i] = b.base.max(b.current + cfg.low_room);
         }
     }
@@ -427,5 +427,20 @@ mod tests {
         let node = NodeSwap { total: 4096 * MB, free: 836 * MB };
         let r = swap_plan(&SwapConfig::default(), 0.0, node, &[sbox(100, 100, 100, 0.05), sbox(100, 100, 100, 0.0)]);
         assert_eq!(r, vec![100 * MB, 116 * MB]);
+    }
+
+    #[test]
+    fn return_threshold_is_80mb_of_unused_room() {
+        let c = SwapConfig::default();
+        // 余地ちょうど 80MB は返してもらわない。81MB なら 使用量＋32 まで縮める
+        let r = swap_plan(&c, 0.0, NODE, &[sbox(100, 200, 120, 0.0), sbox(100, 200, 119, 0.0)]);
+        assert_eq!(r, vec![200 * MB, 151 * MB]);
+    }
+
+    #[test]
+    fn usage_above_limit_does_not_panic() {
+        // 上限を下げた直後など、使用量が上限を超えていることがある
+        let r = swap_plan(&SwapConfig::default(), 0.0, NODE, &[sbox(100, 150, 160, 0.0)]);
+        assert_eq!(r, vec![166 * MB]);
     }
 }
