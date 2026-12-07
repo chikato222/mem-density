@@ -16,7 +16,21 @@ cd ~/mem-density/agent
 JSON の `cold_known`（冷えた量が分かったコンテナ数）と `cold_mb`（その合計）、`cold_error` を見る。`cold_error` が出たら、その理由を報告して止める。
 終わったら `./target/release/memd restore --state /root/swap-base.tsv`。
 
-## 2. 比べる（29 Pod・約2時間）
+## 2. 比べる（約2時間。1回目は 2/5 で、原因を直したあとの再測定）
+1回目（25cd7d1）は起動直後の「冷えた量 0」を hot と取り違えて貸さず、2/5・OOM 12 だった。直した版で測り直す。
+3本つなぐ：(a) cold-aware 29 Pod ×5、(b) 冷えた量なし 30 Pod ×3、(c) cold-aware 30 Pod ×3。
+```bash
+cd ~/mem-density/lab/sprint6
+A="--lend-swap --swap-reserve 0.05 --state /root/swap-base.tsv"
+nohup bash -c "
+  REQUEST=96Mi P_COLD=0.005 PODS=29 REPEATS=5 MODES=memd MEMD_ARGS='$A --cold-aware' RUN_ID=s11b-c29 bash compare.sh > /root/s11b-c29.log 2>&1
+  REQUEST=96Mi P_COLD=0.005 PODS=30 REPEATS=3 MODES=memd MEMD_ARGS='$A' RUN_ID=s11b-p30 bash compare.sh > /root/s11b-p30.log 2>&1
+  REQUEST=96Mi P_COLD=0.005 PODS=30 REPEATS=3 MODES=memd MEMD_ARGS='$A --cold-aware' RUN_ID=s11b-c30 bash compare.sh > /root/s11b-c30.log 2>&1
+" > /root/s11b-all.log 2>&1 &
+```
+（下は 1回目の手順。参考）
+
+## 2（1回目）. 比べる（29 Pod・約2時間）
 ```bash
 cd ~/mem-density/lab/sprint6
 nohup bash -c '

@@ -317,6 +317,12 @@ impl LruGen {
         pages * 4096
     }
 
+    /// いちばん古い世代の経過時間（ミリ秒）。この cgroup について、どれだけ前から様子が分かっているか。
+    /// これが `cold_age` に届いていないと、「冷えた量が 0」は「まだ分からない」であって「ぜんぶ hot」ではない
+    pub fn observed_ms(&self) -> u64 {
+        self.nodes.iter().flat_map(|n| &n.gens).map(|g| g.age_ms).max().unwrap_or(0)
+    }
+
     /// 老化を促すコマンド（ノードごと）。一番新しい世代の番号を指す。
     /// `+ <memcg ID> <node> <最新の世代番号> 1`（最後の 1 は、無名メモリも対象にする）
     pub fn age_commands(&self) -> Vec<String> {
@@ -494,5 +500,6 @@ mod tests {
         assert_eq!(c.cold_anon_bytes(120_000), (37443 + 10) * 4096);
         assert_eq!(c.cold_anon_bytes(500_000), 0);
         assert_eq!(c.age_commands(), vec!["+ 42 0 6 1".to_string()]);
+        assert_eq!(c.observed_ms(), 440_000);
     }
 }

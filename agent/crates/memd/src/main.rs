@@ -193,6 +193,9 @@ fn read_cold(args: &Args, list: &[PodCgroup], age: bool) -> Result<ColdRead, Str
     }
     let m = all
         .iter()
+        // まだ cold_age 分の様子が分かっていないコンテナは入れない（None のまま。冷えた量 0 を「hot」と取り違えない。
+        // 起動直後は、冷えた量を使わない救援と同じ貸し方になる）
+        .filter(|g| g.observed_ms() >= args.cold_age_ms)
         .filter_map(|g| want.get(&g.path).map(|p| (p.clone(), g.cold_anon_bytes(args.cold_age_ms))))
         .collect();
     Ok((m, age, err))
