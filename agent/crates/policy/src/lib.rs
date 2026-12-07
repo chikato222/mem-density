@@ -155,6 +155,116 @@ pub fn decide(cfg: &Config, node_psi_full: f64, pod: &PodState) -> Decision {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 段階2：swap の上限を配り直す（ADR-0011）
+//
+// LimitedSwap は、コンテナごとの swap の上限を「request ÷ ノードの RAM × swap 全体」で
+// 決める。96Mi の Pod 26 個なら合計 約2.6GB で、swap 4GB のうち 約1.4GB は誰も使えない。
+// 段階1では、各 Pod が自分の上限まで出しきっていたので、memd が回収する余地がなかった。
+//
+// ここでは、余っている swap を「swap が満杯で、しかも待たされていない」コンテナに
+// 少しずつ貸し出す。待たされ始めたら貸すのをやめ、使っていない分は返してもらう。
+// ---------------------------------------------------------------------------
+
+/// swap の配り直しの調整つまみ。
+#[derive(Debug, Clone, Copy)]
+pub struct SwapConfig {
+    /// 1回に上限を広げる量（バイト）
+    pub step: u64,
+    /// ノードの swap 全体のうち、この割合は誰にも貸さずに残しておく
+    pub reserve_ratio: f64,
+    /// 上限までの余地がこれより小さいコンテナを「満杯」とみなす（バイト）
+    pub low_room: u64,
+    /// 上限はもとの値（kubelet が付けた値）のこの倍まで
+    pub max_boost_ratio: f64,
+    /// コンテナの Pod の PSI some がこれ以上なら、もう貸さない（%）
+    pub pod_psi_target: f64,
+    /// ノードの PSI full がこれ以上なら「救援」に切り替える（%）。
+    /// 救援では、Pod の PSI に関係なく、swap が満杯のコンテナに貸す（2026-12-07、スプリント9）。
+    /// LimitedSwap の上限で無名メモリを出せないと、カーネルはファイルキャッシュを捨てて苦しくなる。
+    /// 苦しいときこそ上限を広げると、ファイルキャッシュの代わりに冷えた無名メモリを出せる
+    pub node_full_stop: f64,
+}
+
+impl Default for SwapConfig {
+    fn default() -> Self {
+        Self {
+            step: 16 << 20,
+            reserve_ratio: 0.2,
+            low_room: 32 << 20,
+            max_boost_ratio: 4.0,
+            pod_psi_target: 0.10,
+            node_full_stop: 5.0,
+        }
+    }
+}
+
+/// ノード全体の swap（/proc/meminfo の SwapTotal / SwapFree）。
+#[derive(Debug, Clone, Copy)]
+pub struct NodeSwap {
+    pub total: u64,
+    pub free: u64,
+}
+
+/// 上限が付いている1つのコンテナの状態。
+#[derive(Debug, Clone, Copy)]
+pub struct SwapBox {
+    /// kubelet がもともと付けた上限
+    pub base: u64,
+    /// 今の上限（memory.swap.max）
+    pub max: u64,
+    /// 今 swap に出ている量（memory.swap.current）
+    pub current: u64,
+    /// そのコンテナの Pod の PSI some avg10（%）
+    pub psi_some: f64,
+    /// 貸し出しの対象か（Burstable で、除外・opt-out・不明でない）
+    pub eligible: bool,
+}
+
+/// それぞれのコンテナの、次の上限を決める（入力と同じ順番で返す）。
+pub fn swap_plan(cfg: &SwapConfig, node_psi_full: f64, node: NodeSwap, boxes: &[SwapBox]) -> Vec<u64> {
+    let mut next: Vec<u64> = boxes.iter().map(|b| b.max).collect();
+    // まず返してもらう：対象外になった、または使っていない分
+    for (i, b) in boxes.iter().enumerate() {
+        if b.max <= b.base {
+            continue;
+        }
+        if !b.eligible {
+            next[i] = b.base;
+        } else if b.max.saturating_sub(b.current) > 2 * cfg.low_room + cfg.step {
+            next[i] = b.base.max(b.current + cfg.low_room);
+        }
+    }
+    // 貸せる量 ＝ 空いている swap − 残しておく分 − すでに約束した余地（上限 − 使用量）の合計
+    let reserve = (node.total as f64 * cfg.reserve_ratio) as u64;
+    let promised: u64 = boxes.iter().zip(&next).map(|(b, &m)| m.saturating_sub(b.current)).sum();
+    let mut avail = node.free.saturating_sub(reserve).saturating_sub(promised);
+    // ふだん：待たされていないコンテナから順に、step ずつ貸す。
+    // 救援（ノードが苦しい）：Pod が待たされていても貸す。いちばん待たされているコンテナから、step の2倍ずつ
+    let rescue = node_psi_full >= cfg.node_full_stop;
+    let step = if rescue { 2 * cfg.step } else { cfg.step };
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.sort_by(|&a, &b| boxes[a].psi_some.total_cmp(&boxes[b].psi_some));
+    if rescue {
+        order.reverse();
+    }
+    for i in order {
+        let b = &boxes[i];
+        let cap = (b.base as f64 * cfg.max_boost_ratio) as u64;
+        let room = next[i].saturating_sub(b.current);
+        if !b.eligible || (!rescue && b.psi_some >= cfg.pod_psi_target) || room >= cfg.low_room {
+            continue;
+        }
+        let grow = step.min(cap.saturating_sub(next[i])) / PAGE * PAGE;
+        if grow == 0 || avail < grow {
+            continue;
+        }
+        next[i] += grow;
+        avail -= grow;
+    }
+    next
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +365,101 @@ mod tests {
         } else {
             panic!("should reclaim");
         }
+    }
+
+    // ---- swap_plan ----
+    fn sbox(base: u64, max: u64, current: u64, psi: f64) -> SwapBox {
+        SwapBox { base: base * MB, max: max * MB, current: current * MB, psi_some: psi, eligible: true }
+    }
+    const NODE: NodeSwap = NodeSwap { total: 4096 * MB, free: 1400 * MB };
+
+    #[test]
+    fn full_calm_box_gets_more() {
+        let c = SwapConfig::default();
+        let r = swap_plan(&c, 0.0, NODE, &[sbox(100, 100, 98, 0.0)]);
+        assert_eq!(r, vec![116 * MB]);
+    }
+
+    #[test]
+    fn busy_or_roomy_or_ineligible_box_gets_nothing() {
+        let c = SwapConfig::default();
+        let mut off = sbox(100, 100, 98, 0.0);
+        off.eligible = false;
+        let r = swap_plan(&c, 0.0, NODE, &[sbox(100, 100, 98, 0.5), sbox(100, 100, 40, 0.0), off]);
+        assert_eq!(r, vec![100 * MB, 100 * MB, 100 * MB]);
+    }
+
+    #[test]
+    fn node_pressure_switches_to_rescue() {
+        // ノードが苦しいときは、Pod が待たされていても満杯のコンテナに 32MB ずつ貸す。余地のあるものには貸さない
+        let r = swap_plan(&SwapConfig::default(), 9.0, NODE, &[sbox(100, 100, 98, 3.0), sbox(100, 100, 40, 3.0)]);
+        assert_eq!(r, vec![132 * MB, 100 * MB]);
+    }
+
+    #[test]
+    fn rescue_serves_most_stalled_first_and_keeps_reserve() {
+        // 貸せるのは 32MB ちょうど（空き 852、残す 819.2）→ いちばん待たされている2つ目へ
+        let node = NodeSwap { total: 4096 * MB, free: 852 * MB };
+        let r = swap_plan(&SwapConfig::default(), 9.0, node, &[sbox(100, 100, 100, 1.0), sbox(100, 100, 100, 4.0)]);
+        assert_eq!(r, vec![100 * MB, 132 * MB]);
+        // 予備には手を付けない
+        let node = NodeSwap { total: 4096 * MB, free: 830 * MB };
+        let r = swap_plan(&SwapConfig::default(), 9.0, node, &[sbox(100, 100, 100, 4.0)]);
+        assert_eq!(r, vec![100 * MB]);
+    }
+
+    #[test]
+    fn never_lends_into_the_reserve() {
+        // 4096MB の 20% = 819MB は残す。空き 830MB なら貸せるのは 11MB だけ → 16MB は貸さない
+        let node = NodeSwap { total: 4096 * MB, free: 830 * MB };
+        let r = swap_plan(&SwapConfig::default(), 0.0, node, &[sbox(100, 100, 100, 0.0)]);
+        assert_eq!(r, vec![100 * MB]);
+    }
+
+    #[test]
+    fn promised_room_counts_against_budget() {
+        // 空き 900MB、残す 819MB → 81MB。満杯でない2つ目が 70MB の余地を約束済み → 残り 11MB
+        let node = NodeSwap { total: 4096 * MB, free: 900 * MB };
+        let r = swap_plan(&SwapConfig::default(), 0.0, node, &[sbox(100, 100, 100, 0.0), sbox(100, 100, 30, 0.0)]);
+        assert_eq!(r[0], 100 * MB);
+    }
+
+    #[test]
+    fn boost_is_capped_at_ratio() {
+        let r = swap_plan(&SwapConfig::default(), 0.0, NODE, &[sbox(100, 400, 399, 0.0)]);
+        assert_eq!(r, vec![400 * MB]);
+    }
+
+    #[test]
+    fn unused_or_ineligible_loan_is_returned() {
+        let c = SwapConfig::default();
+        let mut off = sbox(100, 200, 150, 0.0);
+        off.eligible = false;
+        // 上限 300、使用 120：余地 180 > 2×32+16 → 使用量＋32 = 152 まで縮める
+        let r = swap_plan(&c, 0.0, NODE, &[sbox(100, 300, 120, 0.0), off]);
+        assert_eq!(r, vec![152 * MB, 100 * MB]);
+    }
+
+    #[test]
+    fn calmest_box_is_served_first() {
+        // 貸せるのは 16MB ちょうど（空き 836、残す 819.2）
+        let node = NodeSwap { total: 4096 * MB, free: 836 * MB };
+        let r = swap_plan(&SwapConfig::default(), 0.0, node, &[sbox(100, 100, 100, 0.05), sbox(100, 100, 100, 0.0)]);
+        assert_eq!(r, vec![100 * MB, 116 * MB]);
+    }
+
+    #[test]
+    fn return_threshold_is_80mb_of_unused_room() {
+        let c = SwapConfig::default();
+        // 余地ちょうど 80MB は返してもらわない。81MB なら 使用量＋32 まで縮める
+        let r = swap_plan(&c, 0.0, NODE, &[sbox(100, 200, 120, 0.0), sbox(100, 200, 119, 0.0)]);
+        assert_eq!(r, vec![200 * MB, 151 * MB]);
+    }
+
+    #[test]
+    fn usage_above_limit_does_not_panic() {
+        // 上限を下げた直後など、使用量が上限を超えていることがある
+        let r = swap_plan(&SwapConfig::default(), 0.0, NODE, &[sbox(100, 150, 160, 0.0)]);
+        assert_eq!(r, vec![166 * MB]);
     }
 }

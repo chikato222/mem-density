@@ -33,6 +33,17 @@ Pod の名前は kube-rs で Kubernetes の API から読みます（ノード�
 `KUBECTL=kubectl` を設定すると、従来どおり kubectl を呼ぶ方式になります。
 Pod ごとに、一番多く使ったとき（memory.peak）の 30% までは RAM に残します。
 
+## 段階2：余っている swap を貸す（`--lend-swap`、実験中）
+設計は [ADR-0011](../docs/adr/0011-swap-lending.md)、VM での試し方は [lab/sprint9](../lab/sprint9/README.md)。
+```bash
+sudo ./target/release/memd run --lend-swap --state /root/swap-base.tsv   # 貸しながら追い出す
+sudo ./target/release/memd restore --state /root/swap-base.tsv           # 貸した上限を、もとの値に戻す
+```
+- 貸す前の上限（もとの値）は `--state` のファイル（既定 `/run/mem-density/swap-base.tsv`）に残す。
+- `memd run` を止める（Ctrl+C・SIGTERM）と、貸した上限をもとの値に戻してから終わる。`--lend-swap` なしで起動したときも戻す。
+- `memd restore` は、`memd run --lend-swap` が動いている間に実行しても、5秒後に貸し直される。先に memd を止める。
+- `memd restore` が書くのは `--root`（既定 `/sys/fs/cgroup`）の下だけ。DaemonSet の中では `--root /host/cgroup` を付ける。
+
 ## 自分で試せる小さな実験
 1. `lab/sprint3/bench.sh` などで sandbox Pod を 14 個動かす。
 2. 別のターミナルで `watch -n2 sudo ./target/release/memd plan` を実行。

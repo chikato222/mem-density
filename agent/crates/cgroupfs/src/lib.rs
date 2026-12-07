@@ -236,6 +236,52 @@ pub fn swap_room(cg: &Path) -> Option<u64> {
     total
 }
 
+
+/// swap の上限が数字で付いている、直下の子（コンテナ）の cgroup。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwapLimited {
+    pub path: PathBuf,
+    /// memory.swap.max
+    pub max: u64,
+    /// memory.swap.current
+    pub current: u64,
+}
+
+/// Pod の cgroup の直下で、swap の上限が数字で付いているコンテナを集める。
+/// pause コンテナなど上限なし（max）のものは入れない。
+pub fn swap_limited_children(pod: &Path) -> Vec<SwapLimited> {
+    let mut v = Vec::new();
+    let Ok(rd) = fs::read_dir(pod) else { return v };
+    for e in rd.flatten() {
+        if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let d = e.path();
+        if let Some(Limit::Bytes(max)) = fs::read_to_string(d.join("memory.swap.max")).ok().and_then(|s| parse_limit(&s)) {
+            v.push(SwapLimited { current: read_u64(&d.join("memory.swap.current")), path: d, max });
+        }
+    }
+    v.sort_by(|a, b| a.path.cmp(&b.path));
+    v
+}
+
+/// コンテナの swap の上限を書き換える（memory.swap.max）。
+pub fn set_swap_max(cg: &Path, bytes: u64) -> io::Result<()> {
+    fs::write(cg.join("memory.swap.max"), format!("{bytes}"))
+}
+
+/// /proc/meminfo から、ノード全体の swap の量と空き（バイト）を読む。
+pub fn node_swap(meminfo: &Path) -> io::Result<(u64, u64)> {
+    let t = fs::read_to_string(meminfo)?;
+    let kb = |k: &str| {
+        t.lines()
+            .find_map(|l| l.strip_prefix(k)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
+            .map(|v| v * 1024)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{k} がありません")))
+    };
+    Ok((kb("SwapTotal:")?, kb("SwapFree:")?))
+}
+
 /// `memory.reclaim` に書いて、この cgroup から `bytes` バイト分の冷えたメモリを追い出すようカーネルに頼む。
 /// 追い出された無名メモリは zswap → swap へ行く。カーネル 5.19 以降。
 /// （段階1ではまず dry-run で使い、実際に書くのはベンチマークで安全を確かめてから）
@@ -322,5 +368,25 @@ mod tests {
         assert_eq!(s.max, Some(Limit::Max));
         assert_eq!(s.stat("inactive_anon"), 600_000);
         assert_eq!(s.pressure.some.avg10, 0.10);
+    }
+
+    #[test]
+    fn swap_children_and_meminfo() {
+        let r = tmpdir("swapkids");
+        let app = r.join("cri-containerd-app.scope");
+        let pause = r.join("cri-containerd-pause.scope");
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&pause).unwrap();
+        fs::write(app.join("memory.swap.max"), "104857600\n").unwrap();
+        fs::write(app.join("memory.swap.current"), "1048576\n").unwrap();
+        fs::write(pause.join("memory.swap.max"), "max\n").unwrap();
+        let v = swap_limited_children(&r);
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].max, v[0].current), (100 << 20, 1 << 20));
+        set_swap_max(&app, 200 << 20).unwrap();
+        assert_eq!(swap_limited_children(&r)[0].max, 200 << 20);
+        let m = r.join("meminfo");
+        fs::write(&m, "MemTotal:        3900000 kB\nSwapTotal:       4194300 kB\nSwapFree:        1048576 kB\n").unwrap();
+        assert_eq!(node_swap(&m).unwrap(), (4194300 * 1024, 1 << 30));
     }
 }

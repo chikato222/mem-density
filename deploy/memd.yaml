@@ -57,6 +57,7 @@ spec:
           image: ubuntu:24.04
           command: ["/opt/memd/memd"]
           # 自分自身（mem-density 名前空間）も追い出しの対象から外す
+          # 段階2の swap 貸し出しを試すときは "--lend-swap" を足す（ADR-0011、まだ実験中なので既定では off）
           args: ["run", "--root", "/host/cgroup", "--exclude-ns", "mem-density"]
           env:
             - name: NODE_NAME       # このノードの Pod だけを Kubernetes に聞く
@@ -71,8 +72,12 @@ spec:
           volumeMounts:
             - {name: cgroup, mountPath: /host/cgroup}
             - {name: bin, mountPath: /opt/memd, readOnly: true}
+            # 貸した swap の「もとの値」を覚えておく場所。memd を入れ替えても忘れないようにノードに置く
+            - {name: state, mountPath: /run/mem-density}
       volumes:
         - name: cgroup
           hostPath: {path: /sys/fs/cgroup, type: Directory}
         - name: bin
           hostPath: {path: /opt/memd, type: Directory}
+        - name: state
+          hostPath: {path: /run/mem-density, type: DirectoryOrCreate}
