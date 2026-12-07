@@ -37,9 +37,10 @@ echo "== k3s / kubelet =="
 v=$(k3s --version 2>/dev/null | head -1); info "$v"
 case "$v" in *"$EXPECT_K3S"*) ok "k3s $EXPECT_K3S";; *) ng "k3s の版が違う（期待 $EXPECT_K3S）";; esac
 kubectl get nodes 2>/dev/null | grep -q " Ready" && ok "ノード Ready" || ng "ノードが Ready でない"
-kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" 2>/dev/null \
-  | python3 -c 'import json,sys; c=json.load(sys.stdin)["kubeletconfig"]; print("%s failSwapOn=%s swapBehavior=%s" % ("  [情報]", c.get("failSwapOn"), c.get("memorySwap",{}).get("swapBehavior")))' \
-  || ng "kubelet の設定を読めない"
+cfg=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" 2>/dev/null \
+  | python3 -c 'import json,sys; c=json.load(sys.stdin)["kubeletconfig"]; print("%s %s" % (c.get("failSwapOn"), c.get("memorySwap",{}).get("swapBehavior")))' 2>/dev/null)
+info "failSwapOn / swapBehavior: ${cfg:-読めない}"
+[ "$cfg" = "False LimitedSwap" ] && ok "failSwapOn=false, LimitedSwap" || ng "期待は failSwapOn=false と LimitedSwap"
 
 echo "== ビルド道具 =="
 command -v gcc >/dev/null && ok "gcc $(gcc -dumpversion)" || ng "gcc なし"

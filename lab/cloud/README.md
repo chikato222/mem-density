@@ -116,6 +116,6 @@ grep -E 'Zswap|Swap' /proc/meminfo
 - SSH 鍵は作り直さない。Hetzner の「SSH Keys」に登録済みの公開鍵を、作成画面で選ぶだけ。
 - 新しいサーバーは IP とホスト鍵が変わる。`~/.ssh/config` の `HostName` を直し、警告が出たら `ssh-keygen -R <新しいIP>` を1回打つ（警告を切る設定は使わない）。
 - ファイアウォール `memlab-ssh-only` を作成画面で付け直す。
-- 非公開リポジトリは VM に認証情報を置かず、WSL2 から `git archive HEAD | ssh memlab 'tar -x -C ~/mem-density'` のように送る。
+- 非公開リポジトリは VM に認証情報を置かず、WSL2 から `git archive HEAD | ssh memlab 'mkdir -p ~/mem-density && tar -x -C ~/mem-density'` のように送る。
 - 測定結果は削除の前に WSL2 の `~/memlab/` へ取り込む（VM を消すと消える）。
 - 組み上がったら `bash verify-env.sh`。カーネル版が違うと [NG] になる。その場合は測定を比べ直す。
