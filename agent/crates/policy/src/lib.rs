@@ -250,12 +250,13 @@ pub fn swap_plan(cfg: &SwapConfig, node_psi_full: f64, node: NodeSwap, boxes: &[
     let rescue = node_psi_full >= cfg.node_full_stop;
     let step = if rescue { 2 * cfg.step } else { cfg.step };
     let mut order: Vec<usize> = (0..boxes.len()).collect();
+    // 待ち時間：ふだんは短い方から、救援では長い方（いちばん待たされている方）から。
+    // 同じ待ち時間なら、どちらのときも冷えた量が多い方を先に
     order.sort_by(|&a, &b| {
-        boxes[a].psi_some.total_cmp(&boxes[b].psi_some).then(boxes[b].cold.unwrap_or(0).cmp(&boxes[a].cold.unwrap_or(0)))
+        let psi = boxes[a].psi_some.total_cmp(&boxes[b].psi_some);
+        let psi = if rescue { psi.reverse() } else { psi };
+        psi.then(boxes[b].cold.unwrap_or(0).cmp(&boxes[a].cold.unwrap_or(0)))
     });
-    if rescue {
-        order.reverse();
-    }
     for i in order {
         let b = &boxes[i];
         let cap = (b.base as f64 * cfg.max_boost_ratio) as u64;
@@ -491,5 +492,18 @@ mod tests {
         let mut a = sbox(100, 100, 98, 0.0);
         a.cold = Some(30 * MB);
         assert_eq!(swap_plan(&c, 0.0, node, &[a, cold]), vec![100 * MB, 116 * MB]);
+    }
+
+    #[test]
+    fn rescue_keeps_colder_first_among_equal_psi() {
+        // Codex の指摘：救援で order.reverse() すると、冷えた量の順まで逆になっていた
+        let c = SwapConfig::default();
+        let mut a = sbox(100, 100, 98, 3.0);
+        a.cold = Some(30 * MB);
+        let mut b = sbox(100, 100, 98, 3.0);
+        b.cold = Some(120 * MB);
+        // 貸せるのは 32MB（救援は 2 倍）1つ分だけ：空き 856 − 残す 819.2 − 約束済み 4 ＝ 32.8
+        let node = NodeSwap { total: 4096 * MB, free: 856 * MB };
+        assert_eq!(swap_plan(&c, 9.0, node, &[a, b]), vec![100 * MB, 132 * MB]);
     }
 }
