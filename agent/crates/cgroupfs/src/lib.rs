@@ -282,6 +282,105 @@ pub fn node_swap(meminfo: &Path) -> io::Result<(u64, u64)> {
     Ok((kb("SwapTotal:")?, kb("SwapFree:")?))
 }
 
+/// MGLRU（`/sys/kernel/debug/lru_gen`）の、1つの世代の行。
+#[derive(Debug, Clone, PartialEq)]
+pub struct LruGenLine {
+    /// 世代番号
+    pub seq: u64,
+    /// その世代ができてからの経過時間（ミリ秒）
+    pub age_ms: u64,
+    pub anon: u64,
+    pub file: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LruNode {
+    pub node: u32,
+    /// 古い世代から新しい世代の順
+    pub gens: Vec<LruGenLine>,
+}
+
+/// 1つの cgroup（memcg）の MGLRU の様子。
+#[derive(Debug, Clone, PartialEq)]
+pub struct LruGen {
+    pub memcg: u64,
+    /// cgroup のルートからの相対パス（例：`/kubepods.slice/.../cri-containerd-xxx.scope`）
+    pub path: String,
+    pub nodes: Vec<LruNode>,
+}
+
+impl LruGen {
+    /// `min_age_ms` 以上触られていない世代にある無名メモリの量（バイト）。
+    /// 世代の経過時間は「その世代が作られてから」なので、老化を促した間隔で「何秒触られていないか」が決まる。
+    pub fn cold_anon_bytes(&self, min_age_ms: u64) -> u64 {
+        let pages: u64 = self.nodes.iter().flat_map(|n| &n.gens).filter(|g| g.age_ms >= min_age_ms).map(|g| g.anon).sum();
+        pages * 4096
+    }
+
+    /// いちばん古い世代の経過時間（ミリ秒）。この cgroup について、どれだけ前から様子が分かっているか。
+    /// これが `cold_age` に届いていないと、「冷えた量が 0」は「まだ分からない」であって「ぜんぶ hot」ではない
+    pub fn observed_ms(&self) -> u64 {
+        self.nodes.iter().flat_map(|n| &n.gens).map(|g| g.age_ms).max().unwrap_or(0)
+    }
+
+    /// 老化を促すコマンド（ノードごと）。一番新しい世代の番号を指す。
+    /// `+ <memcg ID> <node> <最新の世代番号> 1`（最後の 1 は、無名メモリも対象にする）
+    pub fn age_commands(&self) -> Vec<String> {
+        self.nodes
+            .iter()
+            .filter_map(|n| Some(format!("+ {} {} {} 1", self.memcg, n.node, n.gens.last()?.seq)))
+            .collect()
+    }
+}
+
+/// `lru_gen` の中身を読み解く。形式：
+/// ```text
+/// memcg  <ID> <パス>
+///  node  <番号>
+///        <世代> <経過ms> <anon ページ数> <file ページ数>
+/// ```
+pub fn parse_lru_gen(text: &str) -> Vec<LruGen> {
+    let mut out: Vec<LruGen> = Vec::new();
+    for l in text.lines() {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        match t.as_slice() {
+            ["memcg", id, path @ ..] => {
+                if let Ok(memcg) = id.parse() {
+                    out.push(LruGen { memcg, path: path.join(" "), nodes: Vec::new() });
+                }
+            }
+            ["node", n] => {
+                if let (Some(g), Ok(node)) = (out.last_mut(), n.parse()) {
+                    g.nodes.push(LruNode { node, gens: Vec::new() });
+                }
+            }
+            [seq, age, anon, file, ..] => {
+                let nums: Option<Vec<u64>> = [seq, age, anon, file].iter().map(|x| x.parse().ok()).collect();
+                if let (Some(v), Some(node)) = (nums, out.last_mut().and_then(|g| g.nodes.last_mut())) {
+                    node.gens.push(LruGenLine { seq: v[0], age_ms: v[1], anon: v[2], file: v[3] });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn read_lru_gen(path: &Path) -> io::Result<Vec<LruGen>> {
+    Ok(parse_lru_gen(&fs::read_to_string(path)?))
+}
+
+/// 老化を促すコマンドを書く。1行ずつ書き、1つでも失敗したら最初のエラーを返す（残りも試す）。
+pub fn lru_gen_age(path: &Path, cmds: &[String]) -> io::Result<()> {
+    let mut first = None;
+    for c in cmds {
+        if let Err(e) = fs::write(path, c) {
+            first.get_or_insert(e);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
 /// `memory.reclaim` に書いて、この cgroup から `bytes` バイト分の冷えたメモリを追い出すようカーネルに頼む。
 /// 追い出された無名メモリは zswap → swap へ行く。カーネル 5.19 以降。
 /// （段階1ではまず dry-run で使い、実際に書くのはベンチマークで安全を確かめてから）
@@ -388,5 +487,19 @@ mod tests {
         let m = r.join("meminfo");
         fs::write(&m, "MemTotal:        3900000 kB\nSwapTotal:       4194300 kB\nSwapFree:        1048576 kB\n").unwrap();
         assert_eq!(node_swap(&m).unwrap(), (4194300 * 1024, 1 << 30));
+    }
+
+    #[test]
+    fn lru_gen_is_parsed_and_cold_is_summed() {
+        let t = "memcg     1 /\\n node     0\\n          0       100        10         5\\nmemcg    42 /kubepods.slice/x/cri-containerd-a.scope\\n node     0\\n          3    440000      37443         0\\n          4    120000         10         0\\n          5     60000       9733         0\\n          6         0          0         0\\n".replace("\\n", "\n");
+        let v = parse_lru_gen(&t);
+        assert_eq!(v.len(), 2);
+        let c = &v[1];
+        assert_eq!((c.memcg, c.path.as_str()), (42, "/kubepods.slice/x/cri-containerd-a.scope"));
+        // 120秒以上：世代3と4
+        assert_eq!(c.cold_anon_bytes(120_000), (37443 + 10) * 4096);
+        assert_eq!(c.cold_anon_bytes(500_000), 0);
+        assert_eq!(c.age_commands(), vec!["+ 42 0 6 1".to_string()]);
+        assert_eq!(c.observed_ms(), 440_000);
     }
 }

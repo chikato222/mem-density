@@ -67,7 +67,13 @@ impl Lender {
     }
 
     /// pods：(Pod, その Pod の PSI some, 貸し出しの対象か)
-    pub fn tick(&mut self, node_psi_full: f64, pods: &[(&PodCgroup, f64, bool)]) -> Result<LendTick, String> {
+    /// cold：コンテナの cgroup のパス → しばらく触られていない無名メモリ（バイト）。MGLRU を読めないときは空。
+    pub fn tick(
+        &mut self,
+        node_psi_full: f64,
+        pods: &[(&PodCgroup, f64, bool)],
+        cold: &HashMap<PathBuf, u64>,
+    ) -> Result<LendTick, String> {
         let (total, free) = cgroupfs::node_swap(&self.meminfo).map_err(|e| format!("meminfo: {e}"))?;
         let mut paths = Vec::new();
         let mut boxes = Vec::new();
@@ -84,7 +90,7 @@ impl Lender {
                         max = w;
                     }
                 }
-                boxes.push(SwapBox { base, max, current: c.current, psi_some: *psi, eligible: *eligible });
+                boxes.push(SwapBox { base, max, current: c.current, psi_some: *psi, eligible: *eligible, cold: cold.get(&c.path).copied() });
                 paths.push(c.path);
             }
         }
@@ -235,13 +241,13 @@ mod tests {
         let p = PodCgroup { uid: "u".into(), qos: Qos::Burstable, path: pod.clone() };
 
         let mut l = Lender::load(SwapConfig::default(), mi.clone(), state.clone(), false);
-        let t = l.tick(0.0, &[(&p, 0.0, true)]).unwrap();
+        let t = l.tick(0.0, &[(&p, 0.0, true)], &HashMap::new()).unwrap();
         assert_eq!((t.raised, t.lent), (1, 16 << 20));
         assert_eq!(fs::read_to_string(app.join("memory.swap.max")).unwrap(), format!("{}", 116u64 << 20));
 
         // 再起動しても、もとの値は 100MB のまま
         let mut l = Lender::load(SwapConfig::default(), mi, state.clone(), false);
-        let t = l.tick(0.0, &[(&p, 0.0, true)]).unwrap();
+        let t = l.tick(0.0, &[(&p, 0.0, true)], &HashMap::new()).unwrap();
         assert_eq!(t.lent, 32 << 20); // 使用 99・上限 116 は余地 17MB で満杯扱い → もう 16MB 貸す
         assert_eq!(restore(&state, &r, false).unwrap(), 1);
         assert_eq!(fs::read_to_string(app.join("memory.swap.max")).unwrap(), format!("{}", 100u64 << 20));
@@ -268,16 +274,16 @@ mod tests {
         let p = PodCgroup { uid: "u".into(), qos: Qos::Burstable, path: pod };
         let state = r.join("base.tsv");
         let mut l = Lender::load(SwapConfig::default(), r.join("meminfo"), state.clone(), false);
-        l.tick(0.0, &[(&p, 0.0, true)]).unwrap();
+        l.tick(0.0, &[(&p, 0.0, true)], &HashMap::new()).unwrap();
         assert_eq!(max_of(&app), 116 << 20);
         // この回は Pod を読めなかった（一覧に入らなかった）。それでも、もとの値は忘れない
-        l.tick(0.0, &[]).unwrap();
+        l.tick(0.0, &[], &HashMap::new()).unwrap();
         assert_eq!(read_state(&state).get(&app), Some(&(100u64 << 20)));
-        let t = l.tick(0.0, &[(&p, 0.0, true)]).unwrap();
+        let t = l.tick(0.0, &[(&p, 0.0, true)], &HashMap::new()).unwrap();
         assert_eq!(t.lent, 32 << 20);
         // コンテナが消えたら忘れる
         fs::remove_dir_all(r.join("pod")).unwrap();
-        l.tick(0.0, &[]).unwrap();
+        l.tick(0.0, &[], &HashMap::new()).unwrap();
         assert!(read_state(&state).is_empty());
     }
 
@@ -288,7 +294,7 @@ mod tests {
         fs::write(r.join("not-a-dir"), "").unwrap();
         let state = r.join("not-a-dir/base.tsv");
         let mut l = Lender::load(SwapConfig::default(), r.join("meminfo"), state, false);
-        let t = l.tick(0.0, &[(&p, 0.0, true)]).unwrap();
+        let t = l.tick(0.0, &[(&p, 0.0, true)], &HashMap::new()).unwrap();
         assert!(t.state_error.is_some());
         assert_eq!((t.raised, t.lent), (0, 0));
         assert_eq!(max_of(&app), 100 << 20);
@@ -339,7 +345,7 @@ mod tests {
     }
 
     fn b(base: u64, max: u64, current: u64) -> SwapBox {
-        SwapBox { base: base << 20, max: max << 20, current: current << 20, psi_some: 0.0, eligible: true }
+        SwapBox { base: base << 20, max: max << 20, current: current << 20, psi_some: 0.0, eligible: true, cold: None }
     }
 
     #[test]
@@ -386,7 +392,7 @@ mod tests {
         let p2 = PodCgroup { uid: "v".into(), qos: Qos::Burstable, path: r.join("pod2") };
         let mut l = Lender::load(SwapConfig::default(), r.join("meminfo"), r.join("base.tsv"), false);
         // main は、読めなかった Pod を PSI ∞（貸さない）で渡す
-        let t = l.tick(0.0, &[(&p, 0.0, true), (&p2, f64::INFINITY, true)]).unwrap();
+        let t = l.tick(0.0, &[(&p, 0.0, true), (&p2, f64::INFINITY, true)], &HashMap::new()).unwrap();
         assert_eq!((t.raised, t.lent), (0, 0));
         assert_eq!(max_of(&app), 100 << 20);
     }
@@ -397,10 +403,10 @@ mod tests {
         let (r, pod, app) = setup("revert", 100, 99);
         let p = PodCgroup { uid: "u".into(), qos: Qos::Burstable, path: pod };
         let mut l = Lender::load(SwapConfig::default(), r.join("meminfo"), r.join("base.tsv"), false);
-        l.tick(0.0, &[(&p, 0.0, true)]).unwrap();
+        l.tick(0.0, &[(&p, 0.0, true)], &HashMap::new()).unwrap();
         assert_eq!(max_of(&app), 116 << 20);
         fs::write(app.join("memory.swap.max"), format!("{}", 100u64 << 20)).unwrap();
-        let t = l.tick(0.0, &[(&p, 0.0, true)]).unwrap();
+        let t = l.tick(0.0, &[(&p, 0.0, true)], &HashMap::new()).unwrap();
         assert_eq!(t.reverted, 1);
         // 書き直した 116 から、さらに 16 貸す
         assert_eq!((max_of(&app), t.lent), (132 << 20, 32 << 20));

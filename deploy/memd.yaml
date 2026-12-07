@@ -57,6 +57,7 @@ spec:
           image: ubuntu:24.04
           command: ["/opt/memd/memd"]
           # 自分自身（mem-density 名前空間）も追い出しの対象から外す
+          # 冷えた量（MGLRU）を使うときは "--cold-aware --lru-gen /host/debug/lru_gen" も足し、下の debug ボリュームを有効にする
           # 段階2の swap 貸し出しを試すときは "--lend-swap" を足す（ADR-0011、まだ実験中なので既定では off）
           args: ["run", "--root", "/host/cgroup", "--exclude-ns", "mem-density"]
           env:
@@ -72,6 +73,7 @@ spec:
           volumeMounts:
             - {name: cgroup, mountPath: /host/cgroup}
             - {name: bin, mountPath: /opt/memd, readOnly: true}
+            # - {name: debug, mountPath: /host/debug}   # --cold-aware のとき：/sys/kernel/debug（lru_gen を読み書き）
             # 貸した swap の「もとの値」を覚えておく場所。memd を入れ替えても忘れないようにノードに置く
             - {name: state, mountPath: /run/mem-density}
       volumes:
@@ -81,3 +83,6 @@ spec:
           hostPath: {path: /opt/memd, type: Directory}
         - name: state
           hostPath: {path: /run/mem-density, type: DirectoryOrCreate}
+        # - name: debug
+        #   hostPath: {path: /sys/kernel/debug, type: Directory}
+

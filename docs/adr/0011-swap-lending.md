@@ -55,3 +55,11 @@ LimitedSwap は request の合計に比例して swap を配るので、Pod が�
 予備 5%（`--swap-reserve 0.05`）で 29 Pod が 3/3 合格し、OOM Kill は 0、swap の残りは最小 281MB だった。
 既定は安全側の 20% のままにし、密度を優先するノードでは 5〜10% を選ぶ。
 
+## DaemonSet で動かしたとき（2026-12-07、sandbox 23個、`--lend-swap --swap-reserve 0.05`）
+- 23 Pod に合計 1376MB を貸した（swap_failed 0）。
+- コンテナの中には systemd が無いので、memd は cgroup に直接書く。`systemctl daemon-reload` で 17 個の上限が元に戻されたが、
+  次の周期（約5秒後）に memd が書き直し、`swap_reverted` 17 → 0 で元どおりになった。**本番の形では「数秒だけ上限が戻る」ことがある。**
+- reload の直後、1つのコンテナが 17989632（約17MB）という半端な値になっていた。書き直した後は正常。原因は未確認。
+- DaemonSet を消すと、memd が止まる前に上限をすべて元の値に戻した。
+- 対策の案：ノードの systemd を、DaemonSet から `nsenter` などで呼べるようにする（特権が増える）、または reload が頻繁な環境では貸し出しを使わない。
+
