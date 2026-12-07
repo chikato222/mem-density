@@ -5,8 +5,11 @@
 #   1. 必要な道具を入れる（git, python3 など）
 #   2. 4GB の swap ファイルを作る
 #   3. zswap（swap の前にメモリ内で圧縮する仕組み）を有効にする（再起動後も有効）
-#   4. mem-density リポジトリを置く場所を用意する
-#   5. SSH をパスワードでは入れないようにする（鍵だけで入れる。ADR-0004）
+#   4. ビルドの道具（gcc）と Rust を入れる（memd のビルド用）
+#   5. k3s を決まった版で入れ、Pod が swap を使える設定（LimitedSwap）にする
+#   6. SSH をパスワードでは入れないようにする（鍵だけで入れる。ADR-0004）
+# できあがりの確認は lab/cloud/verify-env.sh（読むだけ）。設計は ADR-0013。
+# サーバーのタイプは CX23（RAM 4GB）。密度の数字（96Mi で 26→30 Pod）はこの大きさ前提です。
 
 # パスワードでの SSH ログインを禁止する（鍵を持っている人だけが入れる）
 ssh_pwauth: false
@@ -18,6 +21,7 @@ packages:
   - curl
   - jq
   - stress-ng
+  - build-essential   # gcc / libc6-dev（cargo のリンクに必要）
 
 write_files:
   # SSH の守りを固める。sshd は「最初に見つけた設定」を使うので、00- で始めて
@@ -33,6 +37,16 @@ write_files:
     content: |
       GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT zswap.enabled=1 zswap.compressor=zstd zswap.zpool=zsmalloc"
 
+  # k3s の kubelet 追加設定。k3s を入れる前に置く（k3s は起動時に読む）。
+  # failSwapOn: false で swap があっても kubelet が起動し、LimitedSwap で Pod が swap を使える。
+  - path: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-swap.conf
+    content: |
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      failSwapOn: false
+      memorySwap:
+        swapBehavior: LimitedSwap
+
 runcmd:
   # --- swap ファイル（4GB）---
   - fallocate -l 4G /swapfile
@@ -45,6 +59,11 @@ runcmd:
   - echo zsmalloc > /sys/module/zswap/parameters/zpool || true   # ADR-0006
   - echo 1 > /sys/module/zswap/parameters/enabled
   - update-grub
+  # --- Rust（memd のビルド用。stable の最新を入れる。版は verify-env.sh が表示する）---
+  - HOME=/root sh -c "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
+  # --- k3s（版を固定。上げるときは ADR を更新して測り直す）---
+  - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 sh -s - --write-kubeconfig-mode 644
+  - until kubectl get nodes 2>/dev/null | grep -q " Ready"; do sleep 3; done
   # --- SSH の設定を読み込み直す ---
   - systemctl try-reload-or-restart ssh || true
   # --- 完了の目印 ---
