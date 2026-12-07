@@ -7,13 +7,13 @@ WSL2 では zswap が使えず、実験用と普段使いの Ubuntu が同じカ
 | 項目 | 内容 |
 |---|---|
 | サービス | Hetzner Cloud（ドイツ。アカウント作成と支払い登録は**ご自身で**） |
-| サーバー | **CX33**：x86 4vCPU / メモリ 8GB / ディスク 80GB |
+| サーバー | **CX23**：x86 2vCPU / メモリ 4GB（密度の測定はこの大きさ前提。ADR-0013） |
 | 料金 | 約 €0.0136/時間（上限 €8.49/月、税・IPv4 別）。2026年6月改定後の価格 |
 | OS | Ubuntu 24.04 |
 | 場所 | Nuremberg / Falkenstein / Helsinki のどれでも（日本から遠いので SSH は少し遅れます） |
 
 **お金の節約のコツ**：Hetzner は**電源を切っても課金が続きます**。使い終わったら**サーバーを削除**してください。
-`cloud-init.yaml` があるので、次回は5分で同じ環境を作り直せます。週10時間（月40時間）使っても約 €0.55 です。
+`cloud-init.yaml` があるので、次回は 10〜15 分で同じ環境を作り直せます（k3s と Rust の導入を含む）。週10時間（月40時間）使っても約 €0.55 です。
 
 > CX シリーズは在庫切れで作れないことがあります（2026年秋に報告あり）。その場合は場所を変えるか、
 > CAX21（ARM 4vCPU / 8GB、€10.49/月上限）を選んでください。k3s も Rust も ARM で動きます。
@@ -52,7 +52,7 @@ k3s は 6443 番ポートで管理用の窓口を開きます。インターネ�
 **Add Server** を押して、次のように選びます。
 - Location：Nuremberg など
 - Image：**Ubuntu 24.04**
-- Type：Shared vCPU → x86 → **CX33**
+- Type：Shared vCPU → x86 → **CX23**
 - SSH keys：手順2の公開鍵を貼り付けて追加
 - Firewalls：`memlab-ssh-only`
 - **Cloud config**：[`cloud-init.yaml`](cloud-init.yaml) の中身を全部貼る
@@ -74,6 +74,7 @@ ssh memlab
 VM の中で：
 ```bash
 cat /root/memlab-ready                  # "memlab cloud-init done" と出れば初期設定が完了
+bash verify-env.sh                      # （lab/cloud/ を scp したあと）期待どおりの環境か確かめる
 git clone https://github.com/chikato222/mem-density.git   # 非公開なので GitHub のログインが必要（下記）
 bash mem-density/lab/sprint1/check-env.sh
 ```
@@ -110,3 +111,11 @@ grep -E 'Zswap|Swap' /proc/meminfo
 # Zswapped: 圧縮前の元の量    → Zswapped ÷ Zswap が圧縮率
 ```
 スプリント2の `pressure-demo.yaml` を動かしながら見ると、数字が増えていきます。
+
+## 作り直すとき（削除したあと）
+- SSH 鍵は作り直さない。Hetzner の「SSH Keys」に登録済みの公開鍵を、作成画面で選ぶだけ。
+- 新しいサーバーは IP とホスト鍵が変わる。`~/.ssh/config` の `HostName` を直し、警告が出たら `ssh-keygen -R <新しいIP>` を1回打つ（警告を切る設定は使わない）。
+- ファイアウォール `memlab-ssh-only` を作成画面で付け直す。
+- 非公開リポジトリは VM に認証情報を置かず、WSL2 から `git archive HEAD | ssh memlab 'mkdir -p ~/mem-density && tar -x -C ~/mem-density'` のように送る。
+- 測定結果は削除の前に WSL2 の `~/memlab/` へ取り込む（VM を消すと消える）。
+- 組み上がったら `bash verify-env.sh`。カーネル版が違うと [NG] になる。その場合は測定を比べ直す。
