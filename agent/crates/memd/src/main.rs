@@ -7,7 +7,7 @@
 //!                [--step-ratio 0.02] [--max-step-mb 32]   （--step-ratio などは plan にも効く）
 //!                               実際に memory.reclaim へ書く。1回ごとに JSON を1行出す。
 //!                               ※ メモリ実験は必ず VM の中で。自分の PC では動かさない。
-//!                [--lend-swap] [--state FILE] [--meminfo FILE] [--no-systemd]
+//!                [--lend-swap] [--state FILE] [--meminfo FILE] [--no-systemd] [--swap-reserve 0.2]
 //!                               --lend-swap：余っている swap をコンテナに貸す（段階2、ADR-0011）
 //!   memd restore [--state FILE] [--root DIR]  貸した swap の上限をすべて、もとの値に戻す
 //!                               （memd run も、止めたとき・--lend-swap なしで起動したときに同じことをする）
@@ -51,6 +51,8 @@ struct Args {
     max_total: u64,
     excluded_ns: Vec<String>,
     cfg: Config,
+    /// swap 全体のうち、貸さずに残す割合（--swap-reserve、既定 0.2）
+    swap_reserve: f64,
     lend_swap: bool,
     state: PathBuf,
     meminfo: PathBuf,
@@ -73,6 +75,10 @@ fn parse_args() -> Result<Args, String> {
         cfg.step_ratio = v.parse().map_err(|_| format!("--step-ratio は 0.02 のような数で: {v}"))?;
     }
     cfg.max_step = num("--max-step-mb", cfg.max_step >> 20)? << 20;
+    let swap_reserve = match val("--swap-reserve") {
+        Some(v) => v.parse::<f64>().ok().filter(|r| (0.0..1.0).contains(r)).ok_or(format!("--swap-reserve は 0〜1 の数で: {v}"))?,
+        None => SwapConfig::default().reserve_ratio,
+    };
     Ok(Args {
         cmd: a.get(1).cloned().unwrap_or_else(|| "observe".into()),
         root: PathBuf::from(val("--root").unwrap_or_else(|| "/sys/fs/cgroup".into())),
@@ -81,6 +87,7 @@ fn parse_args() -> Result<Args, String> {
         max_total: num("--max-total-mb", 256)? << 20,
         excluded_ns,
         cfg,
+        swap_reserve,
         lend_swap: a.iter().any(|x| x == "--lend-swap"),
         state: PathBuf::from(val("--state").unwrap_or_else(|| "/run/mem-density/swap-base.tsv".into())),
         meminfo: PathBuf::from(val("--meminfo").unwrap_or_else(|| "/proc/meminfo".into())),
@@ -237,7 +244,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
         out!("{}", restore_line(&args.state, &args.root, args.systemd));
     }
     let mut lender = args.lend_swap.then(|| {
-        let c = SwapConfig { pod_psi_target: cfg.pod_psi_target, node_full_stop: cfg.node_full_stop, ..SwapConfig::default() };
+        let c = SwapConfig { pod_psi_target: cfg.pod_psi_target, node_full_stop: cfg.node_full_stop, reserve_ratio: args.swap_reserve, ..SwapConfig::default() };
         lend::Lender::load(c, args.meminfo.clone(), args.state.clone(), args.systemd)
     });
     loop {
