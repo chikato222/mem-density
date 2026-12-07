@@ -1,6 +1,6 @@
 # ADR-0012：冷えたメモリを、どの道具で測るか
 
-- 状態：提案（2026-12-07）。VM のカーネルで確かめてから決める
+- 状態：提案（2026-12-07）。カーネルの確認は済み。精度の比較はこれから
 - 関係：[ADR-0010](0010-stage1-close.md)、[ADR-0011](0011-swap-lending.md)
 
 ## 背景
@@ -27,3 +27,22 @@ ADR-0011 の swap の貸し出しも、今は「swap が満杯か」だけで決
 ## まだ分からないこと
 - Hetzner CX23 のカーネル（Ubuntu 24.04）で、上の道具が有効か。
 - 冷えた量が分かっても、density（Pod 数）が上がるか。ADR-0011 では swap の予算が壁だった。冷えた量は「どこに貸すか」を選ぶ材料で、予算そのものは増やさない。
+
+## VM のカーネルの確認結果（2026-12-07、Ubuntu 6.8.0-151-generic、memlab）
+| 道具 | 使えるか | 中身 |
+|---|---|---|
+| MGLRU | 使える | CONFIG_LRU_GEN=y、enabled=0x0007、`/sys/kernel/debug/lru_gen` あり（debugfs は最初から mount 済み） |
+| idle page tracking | 使える | `/sys/kernel/mm/page_idle/bitmap` あり（root のみ） |
+| DAMON | **使えない** | CONFIG_DAMON が無効。使うにはカーネルを替える必要がある → 候補から外す |
+| eBPF | 使える | BTF あり、BPF_SYSCALL・JIT・KPROBES・FPROBE=y。一般ユーザーの bpf は不可（root なら可） |
+
+MGLRU の `lru_gen` は「memcg ID とパス → node → 世代ごとの行（世代番号・経過ms・anon ページ数・file ページ数）」。Pod・コンテナごとに読める。
+ただし、**ノードに圧力が無いと世代の老化が進まない**。sandbox の anon 約 184MB が全部いちばん新しい世代に入っていて、古い世代は空だった。
+そのまま読んでも冷えた量は分からない。`lru_gen` に `+ <memcg ID> <node> <最新の世代番号>` を書いて老化を促す（カーネル内の印の付け替えで、データは動かさない）か、圧力がかかった状態で読む必要がある。
+
+## 次の比べ方
+1. sandbox 1個で、冷えた量が分かっている状態を作る（bench の `P_COLD` ＝冷えたページを触る確率。ほぼ全部を一度だけ書いて放置する）。
+2. 老化を促した MGLRU と idle page tracking で、それぞれ「冷えた量」を読み、既知の量と比べる。
+3. 読むコストを測る（CPU 時間、読むのにかかる秒数）。memd の周期（5秒）に収まるか。
+4. eBPF は、上の2つで足りないときだけ。
+

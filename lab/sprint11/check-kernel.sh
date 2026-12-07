@@ -29,7 +29,11 @@ ls -l /sys/kernel/btf/vmlinux 2>/dev/null || echo "/sys/kernel/btf/vmlinux な�
 echo -n "kernel.unprivileged_bpf_disabled = "; sysctl -n kernel.unprivileged_bpf_disabled 2>/dev/null || echo "?"
 command -v bpftool >/dev/null && bpftool version | head -1 || echo "bpftool なし（Aya では不要）"
 say "5) cgroup（sandbox が1つ以上動いているときに意味がある）"
-P=$(ls -d /sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod*.slice 2>/dev/null | head -1)
+# bench の sandbox の Pod を選ぶ（システム Pod ではなく）。kubectl で UID を調べ、cgroup のフォルダ名に合わせる
+UID_=$(kubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{"\n"}{end}' 2>/dev/null | awk '/^sandbox/ {print $2; exit}' | tr - _)
+P=""
+[ -n "$UID_" ] && P=$(ls -d /sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod${UID_}.slice 2>/dev/null | head -1)
+[ -n "$P" ] || P=$(ls -d /sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod*.slice 2>/dev/null | head -1)
 if [ -n "$P" ]; then echo "$P"; grep -E '^(anon|file|inactive_anon|active_anon|inactive_file|active_file|workingset_refault_anon|workingset_activate_anon|zswapped) ' "$P/memory.stat"; else echo "Pod なし（sandbox を1つ立ててから見る）"; fi
 say "メモ"
 echo "RAM: $(grep MemTotal /proc/meminfo)   swap: $(grep SwapTotal /proc/meminfo)"
