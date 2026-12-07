@@ -18,6 +18,20 @@ cd ~/mem-density && git fetch origin && git checkout main && git pull
 cd agent && cargo test -q && cargo build --release
 ```
 
+## 1〜3 の進め方：必ず前の測定が終わってから次へ
+下の3つの `nohup ... &` は、起動したらすぐ戻ってくる。続けて起動すると、同じ sandbox と同じ `/root/swap-base.tsv` を取り合って測定が壊れる。
+**1本につなげて**起動するか、各測定のあと `pgrep -f compare.sh` が何も出さなくなってから次へ進む。
+```bash
+# 1本につなげる例（前が終わってから次へ。失敗しても次へ進む）
+cd ~/mem-density/lab/sprint6
+nohup bash -c '
+  REQUEST=96Mi P_COLD=0.005 PODS=29 REPEATS=5 MODES=memd MEMD_ARGS="--lend-swap --swap-reserve 0.05 --state /root/swap-base.tsv" RUN_ID=s10-r05 bash compare.sh > /root/s10-r05.log 2>&1
+  REQUEST=96Mi P_COLD=0.005 PODS=29 REPEATS=3 MODES=memd MEMD_ARGS="--lend-swap --swap-reserve 0.10 --state /root/swap-base.tsv" RUN_ID=s10-r10 bash compare.sh > /root/s10-r10.log 2>&1
+  REQUEST=96Mi P_COLD=0.005 PODS=29 REPEATS=2 MODES=base RUN_ID=s10-base bash compare.sh > /root/s10-base.log 2>&1
+' > /root/s10-all.log 2>&1 &
+```
+（今回の実測は、この形で1本につないで実行した。以下の1〜3は、各測定の中身の説明。）
+
 ## 1. memd あり・予備 5% を 29 Pod で5回（約60分）
 ```bash
 cd ~/mem-density/lab/sprint6
@@ -43,7 +57,8 @@ REQUEST=96Mi P_COLD=0.005 PODS="29" REPEATS=2 MODES=base RUN_ID=s10-base \
 ```
 
 ## 4. まとめる
-`python3 ../sprint3/summarize.py` などで、RUN_ID ごとに次の表を作り、`lab/sprint10/results-YYYY-MM-DD.md` に書く。
+`python3 ../sprint4/summarize.py ../sprint3/results/bench.jsonl <ラベル>` で RUN_ID ごとの中央値を出せる
+（ラベルは `s10-r05-memd` のように `<RUN_ID>-<base か memd>`）。これを使って、RUN_ID ごとに次の表を作り、`lab/sprint10/results-YYYY-MM-DD.md` に書く。
 | RUN_ID | 回 | p99 | 失敗 | PSI full（測定中の最大） | 貸した最大 | SwapFree 最小 | OOM Kill | 判定 |
 
 合格は「p99 100ms 以下・失敗 0」。判定のまとめ：
