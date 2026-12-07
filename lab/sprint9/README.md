@@ -21,13 +21,27 @@ cat $C/memory.swap.max                 # 209715200 になる
 sleep 120; cat $C/memory.swap.max      # 2分後も 209715200 のままか（kubelet が戻さないか）
 systemctl daemon-reload; cat $C/memory.swap.max   # systemd が戻さないか
 ```
-戻されたら、そこで止めて報告する（ADR-0011 の「分かっていない危険」1・2）。
+**結果（2026-12-07）**：kubelet・containerd は2分間戻さなかったが、`systemctl daemon-reload` で systemd が約103MB に戻した。
+→ memd は systemd があるとき `systemctl set-property --runtime <scope> MemorySwapMax=…` で書くようにした。
+また、戻されていたら次の回に書き直す（JSON の `swap_reverted`）。
+
+### 1b. systemd 経由なら daemon-reload でも戻らないか（約5分）
+```bash
+UNIT=$(basename $C)
+systemctl set-property --runtime $UNIT MemorySwapMax=$((200*1024*1024))
+cat $C/memory.swap.max                 # 209715200
+systemctl daemon-reload; cat $C/memory.swap.max   # 209715200 のままなら OK
+systemctl set-property --runtime $UNIT MemorySwapMax=$(cat /root/orig-swapmax 2>/dev/null || echo 107937792)  # 戻す
+```
+戻されたら、そこで止めて報告する。
 
 ## 2. memd の貸し出しを1回だけ見る
 ```bash
 cd ~/mem-density/agent
 KUBECTL=kubectl ./target/release/memd run --lend-swap --state /root/swap-base.tsv --once
-# JSON の swap_lent_mb / swap_raised を見る。終わったら戻す
+# JSON の swap_lent_mb / swap_raised を見る。貸したあと daemon-reload しても値が残るかも見る
+systemctl daemon-reload; KUBECTL=kubectl ./target/release/memd run --lend-swap --state /root/swap-base.tsv --once
+# 2回目の JSON で swap_reverted が 0 なら、systemd 経由の書き込みが効いている。終わったら戻す
 ./target/release/memd restore --state /root/swap-base.tsv
 ```
 

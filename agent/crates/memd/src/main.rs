@@ -7,7 +7,7 @@
 //!                [--step-ratio 0.02] [--max-step-mb 32]   （--step-ratio などは plan にも効く）
 //!                               実際に memory.reclaim へ書く。1回ごとに JSON を1行出す。
 //!                               ※ メモリ実験は必ず VM の中で。自分の PC では動かさない。
-//!                [--lend-swap] [--state FILE] [--meminfo FILE]
+//!                [--lend-swap] [--state FILE] [--meminfo FILE] [--no-systemd]
 //!                               --lend-swap：余っている swap をコンテナに貸す（段階2、ADR-0011）
 //!   memd restore [--state FILE] [--root DIR]  貸した swap の上限をすべて、もとの値に戻す
 //!                               （memd run も、止めたとき・--lend-swap なしで起動したときに同じことをする）
@@ -54,6 +54,8 @@ struct Args {
     lend_swap: bool,
     state: PathBuf,
     meminfo: PathBuf,
+    /// swap の上限を systemd 経由で書くか
+    systemd: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -82,6 +84,11 @@ fn parse_args() -> Result<Args, String> {
         lend_swap: a.iter().any(|x| x == "--lend-swap"),
         state: PathBuf::from(val("--state").unwrap_or_else(|| "/run/mem-density/swap-base.tsv".into())),
         meminfo: PathBuf::from(val("--meminfo").unwrap_or_else(|| "/proc/meminfo".into())),
+        // ノードの上で直接動かしていて（--root が既定）、systemd が動いているときは systemd 経由で書く。
+        // DaemonSet（--root /host/cgroup）では systemctl が無いので、直接書いて、戻されたら書き直す
+        systemd: !a.iter().any(|x| x == "--no-systemd")
+            && val("--root").is_none()
+            && std::path::Path::new("/run/systemd/system").exists(),
     })
 }
 
@@ -126,8 +133,8 @@ fn lend_psi(s: Option<&MemorySnapshot>) -> f64 {
 }
 
 /// 貸した上限をもとの値に戻して、その結果を JSON の1行にする。
-fn restore_line(state: &std::path::Path, root: &std::path::Path) -> serde_json::Value {
-    match lend::restore(state, root) {
+fn restore_line(state: &std::path::Path, root: &std::path::Path, systemd: bool) -> serde_json::Value {
+    match lend::restore(state, root, systemd) {
         Ok(n) => serde_json::json!({ "swap_restored": n }),
         Err(e) => serde_json::json!({ "swap_restore_error": e }),
     }
@@ -152,7 +159,7 @@ fn main() -> ExitCode {
     let result = match args.cmd.as_str() {
         "observe" | "plan" => show(&cg, &args),
         "run" => run(&cg, &args),
-        "restore" => lend::restore(&args.state, &args.root).map(|n| out!("{n} 個のコンテナの swap 上限を、もとの値に戻しました")),
+        "restore" => lend::restore(&args.state, &args.root, args.systemd).map(|n| out!("{n} 個のコンテナの swap 上限を、もとの値に戻しました")),
         _ => Err("使い方: memd observe|plan|run|restore [--root DIR] （詳しくは agent/README.md）".into()),
     };
     match result {
@@ -227,17 +234,17 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
     stop::install();
     // 貸し出し off で起動したら、前に貸した分（状態ファイルに残っているもの）を戻しておく
     if !args.lend_swap && args.state.exists() {
-        out!("{}", restore_line(&args.state, &args.root));
+        out!("{}", restore_line(&args.state, &args.root, args.systemd));
     }
     let mut lender = args.lend_swap.then(|| {
         let c = SwapConfig { pod_psi_target: cfg.pod_psi_target, node_full_stop: cfg.node_full_stop, ..SwapConfig::default() };
-        lend::Lender::load(c, args.meminfo.clone(), args.state.clone())
+        lend::Lender::load(c, args.meminfo.clone(), args.state.clone(), args.systemd)
     });
     loop {
         if stop::requested() {
             // 止めるときは、貸した上限をもとの値に戻してから終わる
             if args.lend_swap {
-                out!("{}", restore_line(&args.state, &args.root));
+                out!("{}", restore_line(&args.state, &args.root, args.systemd));
             }
             return Ok(());
         }
@@ -316,6 +323,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
                 line["swap_raised"] = l.raised.into();
                 line["swap_lowered"] = l.lowered.into();
                 line["swap_failed"] = l.failed.into();
+                line["swap_reverted"] = l.reverted.into();
                 if let Some(e) = l.state_error {
                     line["swap_state_error"] = e.into();
                 }

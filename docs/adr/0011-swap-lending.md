@@ -39,6 +39,9 @@ memd を止めたとき（SIGTERM・SIGINT）と、`--lend-swap` なしで起動
 ## 分かっていない危険（VM で確かめる）
 1. **kubelet や containerd が上限を書き戻さないか**。kubelet はコンテナを作るときに上限を付けるだけ、と考えているが未確認。
 2. **systemd が書き戻さないか**。systemd の cgroup ドライバでは、コンテナの箱は systemd の scope。`systemctl daemon-reload` で systemd が自分の設定値に戻す可能性がある。
+   **→ 起きた（2026-12-07、VM で確認）**：kubelet・containerd は戻さなかったが、`systemctl daemon-reload` で systemd が登録値に戻した。
+   対策：systemd があるときは `systemctl set-property --runtime <scope> MemorySwapMax=…` で、systemd の登録値ごと変える。
+   systemd を使えない DaemonSet などでは、memd が書いた値を覚えておき、戻されていたら次の回に書き直す（JSON の `swap_reverted`）。
 3. 貸した分は、Pod の request では見えない。**スケジューラはこの swap を知らない**ので、Pod を置きすぎるとノード全体が苦しくなる。そのときは PSI を見て貸すのをやめ、memd は返してもらうだけになる。
 
 ## 試し方
