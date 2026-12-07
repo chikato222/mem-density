@@ -179,7 +179,10 @@ pub struct SwapConfig {
     pub max_boost_ratio: f64,
     /// コンテナの Pod の PSI some がこれ以上なら、もう貸さない（%）
     pub pod_psi_target: f64,
-    /// ノードの PSI full がこれ以上なら、だれにも貸さない（%）
+    /// ノードの PSI full がこれ以上なら「救援」に切り替える（%）。
+    /// 救援では、Pod の PSI に関係なく、swap が満杯のコンテナに貸す（2026-12-07、スプリント9）。
+    /// LimitedSwap の上限で無名メモリを出せないと、カーネルはファイルキャッシュを捨てて苦しくなる。
+    /// 苦しいときこそ上限を広げると、ファイルキャッシュの代わりに冷えた無名メモリを出せる
     pub node_full_stop: f64,
 }
 
@@ -236,20 +239,23 @@ pub fn swap_plan(cfg: &SwapConfig, node_psi_full: f64, node: NodeSwap, boxes: &[
     let reserve = (node.total as f64 * cfg.reserve_ratio) as u64;
     let promised: u64 = boxes.iter().zip(&next).map(|(b, &m)| m.saturating_sub(b.current)).sum();
     let mut avail = node.free.saturating_sub(reserve).saturating_sub(promised);
-    if node_psi_full >= cfg.node_full_stop {
-        return next;
-    }
-    // 待たされていないコンテナから順に貸す
+    // ふだん：待たされていないコンテナから順に、step ずつ貸す。
+    // 救援（ノードが苦しい）：Pod が待たされていても貸す。いちばん待たされているコンテナから、step の2倍ずつ
+    let rescue = node_psi_full >= cfg.node_full_stop;
+    let step = if rescue { 2 * cfg.step } else { cfg.step };
     let mut order: Vec<usize> = (0..boxes.len()).collect();
     order.sort_by(|&a, &b| boxes[a].psi_some.total_cmp(&boxes[b].psi_some));
+    if rescue {
+        order.reverse();
+    }
     for i in order {
         let b = &boxes[i];
         let cap = (b.base as f64 * cfg.max_boost_ratio) as u64;
         let room = next[i].saturating_sub(b.current);
-        if !b.eligible || b.psi_some >= cfg.pod_psi_target || room >= cfg.low_room {
+        if !b.eligible || (!rescue && b.psi_some >= cfg.pod_psi_target) || room >= cfg.low_room {
             continue;
         }
-        let grow = cfg.step.min(cap.saturating_sub(next[i])) / PAGE * PAGE;
+        let grow = step.min(cap.saturating_sub(next[i])) / PAGE * PAGE;
         if grow == 0 || avail < grow {
             continue;
         }
@@ -384,8 +390,21 @@ mod tests {
     }
 
     #[test]
-    fn node_pressure_stops_lending() {
-        let r = swap_plan(&SwapConfig::default(), 9.0, NODE, &[sbox(100, 100, 98, 0.0)]);
+    fn node_pressure_switches_to_rescue() {
+        // ノードが苦しいときは、Pod が待たされていても満杯のコンテナに 32MB ずつ貸す。余地のあるものには貸さない
+        let r = swap_plan(&SwapConfig::default(), 9.0, NODE, &[sbox(100, 100, 98, 3.0), sbox(100, 100, 40, 3.0)]);
+        assert_eq!(r, vec![132 * MB, 100 * MB]);
+    }
+
+    #[test]
+    fn rescue_serves_most_stalled_first_and_keeps_reserve() {
+        // 貸せるのは 32MB ちょうど（空き 852、残す 819.2）→ いちばん待たされている2つ目へ
+        let node = NodeSwap { total: 4096 * MB, free: 852 * MB };
+        let r = swap_plan(&SwapConfig::default(), 9.0, node, &[sbox(100, 100, 100, 1.0), sbox(100, 100, 100, 4.0)]);
+        assert_eq!(r, vec![100 * MB, 132 * MB]);
+        // 予備には手を付けない
+        let node = NodeSwap { total: 4096 * MB, free: 830 * MB };
+        let r = swap_plan(&SwapConfig::default(), 9.0, node, &[sbox(100, 100, 100, 4.0)]);
         assert_eq!(r, vec![100 * MB]);
     }
 

@@ -4,10 +4,11 @@
 # 使い方:  bash compare.sh                                  # 既定：Pod 17 20 23、各3回、SETTLE 120秒、FILL zero
 #          PODS="20" REPEATS=1 FILL=text bash compare.sh      # 一部だけ
 #          MEMD_ARGS="--step-ratio 0.05" bash compare.sh      # memd のつまみを変える
+#          MODES=memd bash compare.sh                         # memd ありだけ（base の結果がもうあるとき）
 # 結果:    ../sprint3/results/bench.jsonl（ラベル <RUN_ID>-base / <RUN_ID>-memd）と results/memd-*.jsonl
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); S4="$HERE/../sprint4"; BENCH="$HERE/../sprint3/bench.sh"
-PODS=${PODS:-"17 20 23"}; REPEATS=${REPEATS:-3}
+PODS=${PODS:-"17 20 23"}; REPEATS=${REPEATS:-3}; MODES=${MODES:-"base memd"}
 export SETTLE=${SETTLE:-120} FILL=${FILL:-zero} P_COLD=${P_COLD:-0.02} REQUEST=${REQUEST:-128Mi}
 MEMD=${MEMD:-$HERE/../../agent/target/release/memd}; MEMD_ARGS=${MEMD_ARGS:-}
 RUN_ID=${RUN_ID:-cmp-$(date +%Y%m%d-%H%M)}
@@ -15,7 +16,7 @@ OUT="$HERE/results"; mkdir -p "$OUT"
 [ -x "$MEMD" ] || { echo "memd がありません: $MEMD（agent で cargo build --release）"; exit 1; }
 MEMD_PID=
 trap '[ -n "$MEMD_PID" ] && kill $MEMD_PID 2>/dev/null' EXIT
-echo "RUN_ID=$RUN_ID  SETTLE=$SETTLE  FILL=$FILL  P_COLD=$P_COLD  REQUEST=$REQUEST  MEMD_ARGS=$MEMD_ARGS"
+echo "RUN_ID=$RUN_ID  MODES=$MODES  SETTLE=$SETTLE  FILL=$FILL  P_COLD=$P_COLD  REQUEST=$REQUEST  MEMD_ARGS=$MEMD_ARGS"
 
 bash "$S4/set-swap-behavior.sh" LimitedSwap
 for n in $PODS; do
@@ -23,6 +24,7 @@ for n in $PODS; do
     # 順番の影響を減らすため、回ごとに base と memd の順を入れ替える
     if [ $((r % 2)) -eq 1 ]; then order="base memd"; else order="memd base"; fi
     for mode in $order; do
+      case " $MODES " in *" $mode "*) ;; *) continue ;; esac
       echo "######## $mode / $n Pod / $r 回目 ########"
       bash "$S4/reset-node.sh"
       if [ "$mode" = memd ]; then
