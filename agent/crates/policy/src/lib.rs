@@ -179,6 +179,8 @@ pub struct SwapConfig {
     pub max_boost_ratio: f64,
     /// コンテナの Pod の PSI some がこれ以上なら、もう貸さない（%）
     pub pod_psi_target: f64,
+    /// 冷えた無名メモリがこれより少ないコンテナには貸さない（バイト）。冷えた量が分からない（None）ときは無視する
+    pub min_cold: u64,
     /// ノードの PSI full がこれ以上なら「救援」に切り替える（%）。
     /// 救援では、Pod の PSI に関係なく、swap が満杯のコンテナに貸す（2026-12-07、スプリント9）。
     /// LimitedSwap の上限で無名メモリを出せないと、カーネルはファイルキャッシュを捨てて苦しくなる。
@@ -193,6 +195,7 @@ impl Default for SwapConfig {
             reserve_ratio: 0.2,
             low_room: 32 << 20,
             max_boost_ratio: 4.0,
+            min_cold: 16 << 20,
             pod_psi_target: 0.10,
             node_full_stop: 5.0,
         }
@@ -219,6 +222,9 @@ pub struct SwapBox {
     pub psi_some: f64,
     /// 貸し出しの対象か（Burstable で、除外・opt-out・不明でない）
     pub eligible: bool,
+    /// RAM にある、しばらく触られていない無名メモリの量（MGLRU から。分からなければ None）。
+    /// これが少ない（＝ほぼ全部 hot）コンテナに swap を貸しても、出せるものが無く、ファイルキャッシュを削るだけになる
+    pub cold: Option<u64>,
 }
 
 /// それぞれのコンテナの、次の上限を決める（入力と同じ順番で返す）。
@@ -244,7 +250,9 @@ pub fn swap_plan(cfg: &SwapConfig, node_psi_full: f64, node: NodeSwap, boxes: &[
     let rescue = node_psi_full >= cfg.node_full_stop;
     let step = if rescue { 2 * cfg.step } else { cfg.step };
     let mut order: Vec<usize> = (0..boxes.len()).collect();
-    order.sort_by(|&a, &b| boxes[a].psi_some.total_cmp(&boxes[b].psi_some));
+    order.sort_by(|&a, &b| {
+        boxes[a].psi_some.total_cmp(&boxes[b].psi_some).then(boxes[b].cold.unwrap_or(0).cmp(&boxes[a].cold.unwrap_or(0)))
+    });
     if rescue {
         order.reverse();
     }
@@ -253,6 +261,10 @@ pub fn swap_plan(cfg: &SwapConfig, node_psi_full: f64, node: NodeSwap, boxes: &[
         let cap = (b.base as f64 * cfg.max_boost_ratio) as u64;
         let room = next[i].saturating_sub(b.current);
         if !b.eligible || (!rescue && b.psi_some >= cfg.pod_psi_target) || room >= cfg.low_room {
+            continue;
+        }
+        // 冷えた量が分かっていて少ないコンテナには貸さない（出せるものが無い）
+        if b.cold.is_some_and(|c| c < cfg.min_cold) {
             continue;
         }
         let grow = step.min(cap.saturating_sub(next[i])) / PAGE * PAGE;
@@ -369,7 +381,7 @@ mod tests {
 
     // ---- swap_plan ----
     fn sbox(base: u64, max: u64, current: u64, psi: f64) -> SwapBox {
-        SwapBox { base: base * MB, max: max * MB, current: current * MB, psi_some: psi, eligible: true }
+        SwapBox { base: base * MB, max: max * MB, current: current * MB, psi_some: psi, eligible: true, cold: None }
     }
     const NODE: NodeSwap = NodeSwap { total: 4096 * MB, free: 1400 * MB };
 
@@ -461,5 +473,23 @@ mod tests {
         // 上限を下げた直後など、使用量が上限を超えていることがある
         let r = swap_plan(&SwapConfig::default(), 0.0, NODE, &[sbox(100, 150, 160, 0.0)]);
         assert_eq!(r, vec![166 * MB]);
+    }
+
+    #[test]
+    fn hot_container_is_not_lent_to_and_colder_goes_first() {
+        let c = SwapConfig::default();
+        let mut hot = sbox(100, 100, 98, 0.0);
+        hot.cold = Some(4 * MB);
+        let mut cold = sbox(100, 100, 98, 0.0);
+        cold.cold = Some(120 * MB);
+        // 貸せるのは 16MB 1つ分だけ（空き 840 − 残す 819.2 − 約束済みの余地 4 ＝ 16.8）。hot には貸さず、冷えた方へ
+        let node = NodeSwap { total: 4096 * MB, free: 840 * MB };
+        assert_eq!(swap_plan(&c, 0.0, node, &[hot, cold]), vec![100 * MB, 116 * MB]);
+        // 救援のときも、出せるものが無い hot には貸さない
+        assert_eq!(swap_plan(&c, 9.0, NODE, &[hot]), vec![100 * MB]);
+        // 同じ待ち時間なら、冷えた量が多い方を先に（貸せるのが1つ分だけのとき）
+        let mut a = sbox(100, 100, 98, 0.0);
+        a.cold = Some(30 * MB);
+        assert_eq!(swap_plan(&c, 0.0, node, &[a, cold]), vec![100 * MB, 116 * MB]);
     }
 }

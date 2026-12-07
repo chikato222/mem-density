@@ -8,6 +8,7 @@
 //!                               実際に memory.reclaim へ書く。1回ごとに JSON を1行出す。
 //!                               ※ メモリ実験は必ず VM の中で。自分の PC では動かさない。
 //!                [--lend-swap] [--state FILE] [--meminfo FILE] [--no-systemd] [--swap-reserve 0.2]
+//!                [--cold-aware] [--cold-age-s 120] [--age-interval 60] [--lru-gen FILE]
 //!                               --lend-swap：余っている swap をコンテナに貸す（段階2、ADR-0011）
 //!   memd restore [--state FILE] [--root DIR]  貸した swap の上限をすべて、もとの値に戻す
 //!                               （memd run も、止めたとき・--lend-swap なしで起動したときに同じことをする）
@@ -44,6 +45,8 @@ const USAGE: &str = "使い方:
   memd run     [--root DIR] [--interval 秒=5] [--once] [--max-total-mb 256] [--exclude-ns a,b]
                [--step-ratio 0.02] [--max-step-mb 32]
                [--lend-swap] [--state FILE] [--meminfo FILE] [--no-systemd] [--swap-reserve 0.2]
+               [--cold-aware] [--cold-age-s 120] [--age-interval 60] [--lru-gen FILE]
+               --cold-aware：MGLRU で冷えた量を読み、冷えた量が少ない（hot な）コンテナには swap を貸さない
                memory.reclaim（と --lend-swap なら memory.swap.max）に実際に書く
   memd restore [--state FILE] [--root DIR]  貸した swap の上限をすべて、もとの値に戻す
 ※ メモリ実験は必ず VM の中で。詳しくは agent/README.md";
@@ -64,6 +67,13 @@ struct Args {
     /// swap 全体のうち、貸さずに残す割合（--swap-reserve、既定 0.2）
     swap_reserve: f64,
     lend_swap: bool,
+    /// MGLRU で「冷えた量」を読み、貸す先の選び方に使う（--cold-aware、--lend-swap と一緒に）
+    cold_aware: bool,
+    /// 冷えたとみなす、触られていない時間（--cold-age-s、既定 120 秒）
+    cold_age_ms: u64,
+    /// 老化を促す間隔（--age-interval、既定 60 秒）
+    age_every: Duration,
+    lru_gen: PathBuf,
     state: PathBuf,
     meminfo: PathBuf,
     /// swap の上限を systemd 経由で書くか
@@ -99,6 +109,10 @@ fn parse_args() -> Result<Args, String> {
         cfg,
         swap_reserve,
         lend_swap: a.iter().any(|x| x == "--lend-swap"),
+        cold_aware: a.iter().any(|x| x == "--cold-aware"),
+        cold_age_ms: num("--cold-age-s", 120)? * 1000,
+        age_every: Duration::from_secs(num("--age-interval", 60)?.max(1)),
+        lru_gen: PathBuf::from(val("--lru-gen").unwrap_or_else(|| "/sys/kernel/debug/lru_gen".into())),
         state: PathBuf::from(val("--state").unwrap_or_else(|| "/run/mem-density/swap-base.tsv".into())),
         meminfo: PathBuf::from(val("--meminfo").unwrap_or_else(|| "/proc/meminfo".into())),
         // ノードの上で直接動かしていて（--root が既定）、systemd が動いているときは systemd 経由で書く。
@@ -150,6 +164,40 @@ fn lend_psi(s: Option<&MemorySnapshot>) -> f64 {
 }
 
 /// 貸した上限をもとの値に戻して、その結果を JSON の1行にする。
+/// MGLRU を読んで、コンテナの cgroup のパス → 冷えた無名メモリ（バイト）の表を作る。
+/// `age` が true なら、先に（対象のコンテナだけ）老化を促す。読めない・書けないときは、その理由を返す
+/// （老化に失敗しても、読んだ分は使う。読めないときは空の表になり、貸し方は PSI だけで決まる）。
+/// 返すもの：(パス → 冷えた量, 老化を促したか, 老化の失敗の理由)
+type ColdRead = (HashMap<PathBuf, u64>, bool, Option<String>);
+
+fn read_cold(args: &Args, list: &[PodCgroup], age: bool) -> Result<ColdRead, String> {
+    let all = cgroupfs::read_lru_gen(&args.lru_gen).map_err(|e| format!("{}: {e}", args.lru_gen.display()))?;
+    // 対象のコンテナ（Pod の直下で swap の上限が付いているもの）の、ルートからの相対パス → 絶対パス
+    let mut want: HashMap<String, PathBuf> = HashMap::new();
+    for p in list {
+        for c in cgroupfs::swap_limited_children(&p.path) {
+            if let Ok(rel) = c.path.strip_prefix(&args.root) {
+                want.insert(format!("/{}", rel.display()), c.path);
+            }
+        }
+    }
+    let mut err = None;
+    let mut all = all;
+    if age {
+        let cmds: Vec<String> = all.iter().filter(|g| want.contains_key(&g.path)).flat_map(|g| g.age_commands()).collect();
+        if let Err(e) = cgroupfs::lru_gen_age(&args.lru_gen, &cmds) {
+            err = Some(format!("老化: {e}"));
+        }
+        // 老化のあと、もう一度読む
+        all = cgroupfs::read_lru_gen(&args.lru_gen).map_err(|e| format!("{}: {e}", args.lru_gen.display()))?;
+    }
+    let m = all
+        .iter()
+        .filter_map(|g| want.get(&g.path).map(|p| (p.clone(), g.cold_anon_bytes(args.cold_age_ms))))
+        .collect();
+    Ok((m, age, err))
+}
+
 fn restore_line(state: &std::path::Path, root: &std::path::Path, systemd: bool) -> serde_json::Value {
     match lend::restore(state, root, systemd) {
         Ok(n) => serde_json::json!({ "swap_restored": n }),
@@ -262,6 +310,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
         let c = SwapConfig { pod_psi_target: cfg.pod_psi_target, node_full_stop: cfg.node_full_stop, reserve_ratio: args.swap_reserve, ..SwapConfig::default() };
         lend::Lender::load(c, args.meminfo.clone(), args.state.clone(), args.systemd)
     });
+    let mut aged_at: Option<Instant> = None;
     loop {
         if stop::requested() {
             // 止めるときは、貸した上限をもとの値に戻してから終わる
@@ -291,13 +340,32 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
                 continue;
             }
         };
+        // MGLRU から、コンテナごとの冷えた量を読む（老化は age_every ごとに促す）
+        let mut cold_note = None;
+        let cold: HashMap<PathBuf, u64> = if lender.is_some() && args.cold_aware {
+            match read_cold(args, &list, aged_at.is_none_or(|t| tick.duration_since(t) >= args.age_every)) {
+                Ok((m, aged, err)) => {
+                    if aged {
+                        aged_at = Some(tick);
+                    }
+                    cold_note = err;
+                    m
+                }
+                Err(e) => {
+                    cold_note = Some(e);
+                    HashMap::new()
+                }
+            }
+        } else {
+            HashMap::new()
+        };
         // 先に swap を貸す（貸した分は、このあとの回収で使える余地になる）
         let lent = lender.as_mut().map(|l| {
             let input: Vec<_> = list
                 .iter()
                 .map(|p| (p, lend_psi(snapshot(&p.path).ok().as_ref()), lend_eligible(p.qos, metas.get(&p.uid), &args.excluded_ns)))
                 .collect();
-            l.tick(node.full.avg10, &input)
+            l.tick(node.full.avg10, &input, &cold)
         });
         let (mut asked, mut done, mut acted, mut failed) = (0u64, 0u64, 0u32, 0u32);
         let mut skips: HashMap<String, u32> = HashMap::new();
@@ -352,6 +420,13 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
             }
             Some(Err(e)) => line["swap_lend_error"] = e.into(),
             None => {}
+        }
+        if args.cold_aware && lender.is_some() {
+            line["cold_known"] = cold.len().into();
+            line["cold_mb"] = ((cold.values().sum::<u64>() as f64 / MB * 10.0).round() / 10.0).into();
+            if let Some(e) = cold_note {
+                line["cold_error"] = e.into();
+            }
         }
         out!("{line}");
         if args.once {
