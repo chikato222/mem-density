@@ -60,21 +60,40 @@ impl Lender {
                 *m = (*m).min(b.max);
             }
         }
-        for ((path, b), &m) in paths.iter().zip(&boxes).zip(&next) {
-            let mut now = b.max;
-            if m != b.max {
-                match set_swap_max(path, m) {
-                    Ok(()) => {
-                        if m > b.max { t.raised += 1 } else { t.lowered += 1 }
-                        now = m;
-                    }
-                    Err(_) => t.failed += 1,
-                }
-            }
-            t.lent += now.saturating_sub(b.base);
-        }
+        apply(&paths, &boxes, &next, &mut t, set_swap_max);
         Ok(t)
     }
+}
+
+/// 決めた上限を書く。先に縮める分を書き、1つでも失敗したら、その回は広げない。
+/// 広げる分は「縮めて浮いた余地」を当てにして決めているので、縮められなかったまま広げると予備を割り込むため。
+fn apply(
+    paths: &[PathBuf],
+    boxes: &[SwapBox],
+    next: &[u64],
+    t: &mut LendTick,
+    mut write: impl FnMut(&Path, u64) -> std::io::Result<()>,
+) {
+    let mut now: Vec<u64> = boxes.iter().map(|b| b.max).collect();
+    for grow in [false, true] {
+        if grow && t.failed > 0 {
+            break;
+        }
+        for (i, (path, b)) in paths.iter().zip(boxes).enumerate() {
+            let m = next[i];
+            if m == b.max || (m > b.max) != grow {
+                continue;
+            }
+            match write(path, m) {
+                Ok(()) => {
+                    if grow { t.raised += 1 } else { t.lowered += 1 }
+                    now[i] = m;
+                }
+                Err(_) => t.failed += 1,
+            }
+        }
+    }
+    t.lent = boxes.iter().zip(&now).map(|(b, n)| n.saturating_sub(b.base)).sum();
 }
 
 /// 貸した上限をすべて、もとの値に戻す（`memd restore`、memd の終了時、貸し出し off での起動時）。
@@ -268,5 +287,58 @@ mod tests {
         assert_eq!(max_of(&app), 100 << 20);
         assert_eq!(fs::read_to_string(outside.join("memory.swap.max")).unwrap(), "1");
         assert!(!state.exists()); // 根の外の行は捨てるので、残すものはない
+    }
+
+    fn b(base: u64, max: u64, current: u64) -> SwapBox {
+        SwapBox { base: base << 20, max: max << 20, current: current << 20, psi_some: 0.0, eligible: true }
+    }
+
+    #[test]
+    fn failed_shrink_blocks_growth_in_the_same_tick() {
+        let paths = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+        let boxes = [b(100, 300, 120), b(100, 100, 99)];
+        let next = [152u64 << 20, 116 << 20];
+        let mut t = LendTick::default();
+        let mut wrote = Vec::new();
+        apply(&paths, &boxes, &next, &mut t, |p, v| {
+            wrote.push((p.to_path_buf(), v));
+            if p == Path::new("/a") { Err(std::io::Error::other("書けない")) } else { Ok(()) }
+        });
+        assert_eq!((t.lowered, t.raised, t.failed), (0, 0, 1));
+        assert_eq!(wrote, vec![(PathBuf::from("/a"), 152 << 20)]); // /b は広げない
+        assert_eq!(t.lent, 200 << 20); // /a は 300 のまま
+    }
+
+    #[test]
+    fn shrinks_before_growing() {
+        let paths = vec![PathBuf::from("/grow"), PathBuf::from("/shrink")];
+        let boxes = [b(100, 100, 99), b(100, 300, 120)];
+        let next = [116u64 << 20, 152 << 20];
+        let mut t = LendTick::default();
+        let mut order = Vec::new();
+        apply(&paths, &boxes, &next, &mut t, |p, _| {
+            order.push(p.to_path_buf());
+            Ok(())
+        });
+        assert_eq!(order, vec![PathBuf::from("/shrink"), PathBuf::from("/grow")]);
+        assert_eq!((t.lowered, t.raised, t.lent), (1, 1, (16 + 52) << 20));
+    }
+
+    #[test]
+    fn unreadable_pod_still_counts_its_promised_room() {
+        // 空き 900MB、残す 819MB → 81MB。読めなかった Pod の 70MB の余地を数えると、残りは 11MB で貸せない
+        let (r, pod, app) = setup("unread", 100, 99);
+        let other = r.join("pod2/cri-containerd-x.scope");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("memory.swap.max"), format!("{}", 100u64 << 20)).unwrap();
+        fs::write(other.join("memory.swap.current"), format!("{}", 30u64 << 20)).unwrap();
+        fs::write(r.join("meminfo"), "SwapTotal: 4194304 kB\nSwapFree: 921600 kB\n").unwrap();
+        let p = PodCgroup { uid: "u".into(), qos: Qos::Burstable, path: pod };
+        let p2 = PodCgroup { uid: "v".into(), qos: Qos::Burstable, path: r.join("pod2") };
+        let mut l = Lender::load(SwapConfig::default(), r.join("meminfo"), r.join("base.tsv"));
+        // main は、読めなかった Pod を PSI ∞（貸さない）で渡す
+        let t = l.tick(0.0, &[(&p, 0.0, true), (&p2, f64::INFINITY, true)]).unwrap();
+        assert_eq!((t.raised, t.lent), (0, 0));
+        assert_eq!(max_of(&app), 100 << 20);
     }
 }

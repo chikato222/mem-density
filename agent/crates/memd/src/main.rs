@@ -119,6 +119,12 @@ fn lend_eligible(q: CQos, m: Option<&PodMeta>, excluded_ns: &[String]) -> bool {
     q == CQos::Burstable && !m.is_some_and(|m| m.opted_out) && !meta::is_excluded(m, excluded_ns)
 }
 
+/// 貸し出しに使う Pod の PSI some。読めなかった Pod は ∞ にする：その回は貸さないが、
+/// 約束済みの余地は貸せる量の勘定に入れる（入力から外すと、その分を数えずに貸しすぎる）。
+fn lend_psi(s: Option<&MemorySnapshot>) -> f64 {
+    s.map_or(f64::INFINITY, |s| s.pressure.some.avg10)
+}
+
 /// 貸した上限をもとの値に戻して、その結果を JSON の1行にする。
 fn restore_line(state: &std::path::Path, root: &std::path::Path) -> serde_json::Value {
     match lend::restore(state, root) {
@@ -258,14 +264,9 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
         };
         // 先に swap を貸す（貸した分は、このあとの回収で使える余地になる）
         let lent = lender.as_mut().map(|l| {
-            let snaps: Vec<_> = list.iter().map(|p| (p, snapshot(&p.path).ok())).collect();
-            let input: Vec<_> = snaps
+            let input: Vec<_> = list
                 .iter()
-                .filter_map(|(p, s)| {
-                    let s = s.as_ref()?;
-                    let ok = lend_eligible(p.qos, metas.get(&p.uid), &args.excluded_ns);
-                    Some((*p, s.pressure.some.avg10, ok))
-                })
+                .map(|p| (p, lend_psi(snapshot(&p.path).ok().as_ref()), lend_eligible(p.qos, metas.get(&p.uid), &args.excluded_ns)))
                 .collect();
             l.tick(node.full.avg10, &input)
         });
@@ -346,5 +347,11 @@ mod tests {
         assert!(!lend_eligible(CQos::Burstable, Some(&pm("kube-system", false)), &ex)); // 除外
         assert!(!lend_eligible(CQos::Burstable, None, &ex)); // 分からない Pod
         assert!(!lend_eligible(CQos::Guaranteed, Some(&pm("bench", false)), &ex));
+    }
+
+    #[test]
+    fn unreadable_pod_is_never_lent_to() {
+        assert_eq!(lend_psi(None), f64::INFINITY);
+        assert!(lend_psi(None) >= SwapConfig::default().pod_psi_target);
     }
 }
