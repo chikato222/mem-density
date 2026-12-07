@@ -37,6 +37,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// 使い方（先頭のドキュメントコメントと同じ内容）
+const USAGE: &str = "使い方:
+  memd observe [--root DIR]   Pod ごとのメモリと待ち時間を表で見る（読むだけ）
+  memd plan    [--root DIR]   どの Pod から何MB追い出すかを表示（dry-run、書かない）
+  memd run     [--root DIR] [--interval 秒=5] [--once] [--max-total-mb 256] [--exclude-ns a,b]
+               [--step-ratio 0.02] [--max-step-mb 32]
+               [--lend-swap] [--state FILE] [--meminfo FILE] [--no-systemd] [--swap-reserve 0.2]
+               memory.reclaim（と --lend-swap なら memory.swap.max）に実際に書く
+  memd restore [--state FILE] [--root DIR]  貸した swap の上限をすべて、もとの値に戻す
+※ メモリ実験は必ず VM の中で。詳しくは agent/README.md";
 const MB: f64 = 1024.0 * 1024.0;
 /// memory.reclaim が失敗した Pod を休ませる回数
 const BACKOFF_TICKS: u32 = 6;
@@ -162,6 +172,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // --help は、どのコマンドにつけても使い方を出して終わる（memd run --help で常駐が始まらないように）
+    if std::env::args().any(|x| x == "--help" || x == "-h") || args.cmd == "help" {
+        out!("{}", USAGE);
+        return ExitCode::SUCCESS;
+    }
     let cg = CgroupRoot::new(&args.root);
     let result = match args.cmd.as_str() {
         "observe" | "plan" => show(&cg, &args),
