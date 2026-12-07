@@ -9,7 +9,7 @@
 //!                               ※ メモリ実験は必ず VM の中で。自分の PC では動かさない。
 //!                [--lend-swap] [--state FILE] [--meminfo FILE]
 //!                               --lend-swap：余っている swap をコンテナに貸す（段階2、ADR-0011）
-//!   memd restore [--state FILE]  貸した swap の上限をすべて、もとの値に戻す
+//!   memd restore [--state FILE] [--root DIR]  貸した swap の上限をすべて、もとの値に戻す
 //!                               （memd run も、止めたとき・--lend-swap なしで起動したときに同じことをする）
 //!
 //! Pod の名前空間・名前・注釈は `kubectl get pods -A -o json` で調べる（KUBECTL 環境変数で変更可）。
@@ -120,8 +120,8 @@ fn lend_eligible(q: CQos, m: Option<&PodMeta>, excluded_ns: &[String]) -> bool {
 }
 
 /// 貸した上限をもとの値に戻して、その結果を JSON の1行にする。
-fn restore_line(state: &std::path::Path) -> serde_json::Value {
-    match lend::restore(state) {
+fn restore_line(state: &std::path::Path, root: &std::path::Path) -> serde_json::Value {
+    match lend::restore(state, root) {
         Ok(n) => serde_json::json!({ "swap_restored": n }),
         Err(e) => serde_json::json!({ "swap_restore_error": e }),
     }
@@ -146,7 +146,7 @@ fn main() -> ExitCode {
     let result = match args.cmd.as_str() {
         "observe" | "plan" => show(&cg, &args),
         "run" => run(&cg, &args),
-        "restore" => lend::restore(&args.state).map(|n| out!("{n} 個のコンテナの swap 上限を、もとの値に戻しました")),
+        "restore" => lend::restore(&args.state, &args.root).map(|n| out!("{n} 個のコンテナの swap 上限を、もとの値に戻しました")),
         _ => Err("使い方: memd observe|plan|run|restore [--root DIR] （詳しくは agent/README.md）".into()),
     };
     match result {
@@ -221,7 +221,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
     stop::install();
     // 貸し出し off で起動したら、前に貸した分（状態ファイルに残っているもの）を戻しておく
     if !args.lend_swap && args.state.exists() {
-        out!("{}", restore_line(&args.state));
+        out!("{}", restore_line(&args.state, &args.root));
     }
     let mut lender = args.lend_swap.then(|| {
         let c = SwapConfig { pod_psi_target: cfg.pod_psi_target, node_full_stop: cfg.node_full_stop, ..SwapConfig::default() };
@@ -231,7 +231,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
         if stop::requested() {
             // 止めるときは、貸した上限をもとの値に戻してから終わる
             if args.lend_swap {
-                out!("{}", restore_line(&args.state));
+                out!("{}", restore_line(&args.state, &args.root));
             }
             return Ok(());
         }

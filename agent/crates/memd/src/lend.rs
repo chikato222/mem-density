@@ -79,13 +79,18 @@ impl Lender {
 
 /// 貸した上限をすべて、もとの値に戻す（`memd restore`、memd の終了時、貸し出し off での起動時）。
 /// 1つ失敗しても残りは戻す。戻せなかったものだけを状態ファイルに残し、全部戻せたら状態ファイルを消す。
+/// 書くのは root（cgroup の根）の下のコンテナだけ。それ以外の行は書かずに捨てて、エラーで知らせる。
 /// 戻した数を返す。戻せなかったものがあれば、その一覧をエラーで返す。
-pub fn restore(state: &Path) -> Result<u32, String> {
+pub fn restore(state: &Path, root: &Path) -> Result<u32, String> {
     let base = read_state(state);
     let mut n = 0;
     let mut left = HashMap::new();
     let mut errs = Vec::new();
     for (path, b) in base {
+        if !under(&path, root) {
+            errs.push(format!("{}: {} の下ではないので書きません", path.display(), root.display()));
+            continue;
+        }
         if !path.exists() {
             continue; // もう無いコンテナ
         }
@@ -113,6 +118,11 @@ pub fn restore(state: &Path) -> Result<u32, String> {
     } else {
         Err(format!("{n} 個は戻しましたが、戻せなかったものがあります: {}", errs.join("; ")))
     }
+}
+
+/// path が root の下にあるか（`..` を含むものは下とみなさない）。
+fn under(path: &Path, root: &Path) -> bool {
+    path.starts_with(root) && path != root && !path.components().any(|c| c == std::path::Component::ParentDir)
 }
 
 fn read_state(p: &Path) -> HashMap<PathBuf, u64> {
@@ -165,7 +175,7 @@ mod tests {
         let mut l = Lender::load(SwapConfig::default(), mi, state.clone());
         let t = l.tick(0.0, &[(&p, 0.0, true)]).unwrap();
         assert_eq!(t.lent, 32 << 20); // 使用 99・上限 116 は余地 17MB で満杯扱い → もう 16MB 貸す
-        assert_eq!(restore(&state).unwrap(), 1);
+        assert_eq!(restore(&state, &r).unwrap(), 1);
         assert_eq!(fs::read_to_string(app.join("memory.swap.max")).unwrap(), format!("{}", 100u64 << 20));
     }
 
@@ -225,7 +235,7 @@ mod tests {
         let state = r.join("base.tsv");
         let m: HashMap<PathBuf, u64> = [(bad.clone(), 100u64 << 20), (app.clone(), 100u64 << 20)].into();
         write_state(&state, &m).unwrap();
-        let e = restore(&state).unwrap_err();
+        let e = restore(&state, &r).unwrap_err();
         assert!(e.contains("1 個は戻しました"), "{e}");
         assert_eq!(max_of(&app), 100 << 20);
         // 戻せなかったものだけが状態ファイルに残る
@@ -237,8 +247,26 @@ mod tests {
         let (r, _pod, app) = setup("alldone", 116, 99);
         let state = r.join("base.tsv");
         write_state(&state, &[(app.clone(), 100u64 << 20)].into()).unwrap();
-        assert_eq!(restore(&state).unwrap(), 1);
+        assert_eq!(restore(&state, &r).unwrap(), 1);
         assert!(!state.exists());
-        assert_eq!(restore(&state).unwrap(), 0); // 状態ファイルがなくても失敗しない
+        assert_eq!(restore(&state, &r).unwrap(), 0); // 状態ファイルがなくても失敗しない
+    }
+
+    #[test]
+    fn restore_writes_only_under_root() {
+        let (r, _pod, app) = setup("root", 116, 99);
+        let outside = std::env::temp_dir().join(format!("memd-lend-outside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("memory.swap.max"), "1").unwrap();
+        let sneaky = r.join("pod/../../").join(outside.file_name().unwrap());
+        let state = r.join("base.tsv");
+        let m: HashMap<PathBuf, u64> = [(app.clone(), 100u64 << 20), (outside.clone(), 5), (sneaky, 5)].into();
+        write_state(&state, &m).unwrap();
+        let e = restore(&state, &r).unwrap_err();
+        assert!(e.contains("1 個は戻しました"), "{e}");
+        assert_eq!(max_of(&app), 100 << 20);
+        assert_eq!(fs::read_to_string(outside.join("memory.swap.max")).unwrap(), "1");
+        assert!(!state.exists()); // 根の外の行は捨てるので、残すものはない
     }
 }
