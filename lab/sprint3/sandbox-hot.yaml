@@ -1,0 +1,40 @@
+# 「熱い」サンドボックス Pod（スプリント13）。sandbox.yaml は冷えたメモリが多い Pod（HOT 20MB・COLD 150MB）。
+# こちらは作業用メモリが大きく、冷えたメモリが少ない Pod（HOT 60MB・COLD 30MB）で、swap に出せる量が少ない。
+# 実際のエージェントにも、ほぼ全部を触り続けるものと、読み込んだだけでほとんど触らないものがある。
+# bench.sh が HOT_RATIO（0〜1）に応じて replicas を決める。ラベル app は sandbox-hot（負荷は両方に送る）。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-hot
+  namespace: bench
+spec:
+  replicas: 0
+  selector:
+    matchLabels: {app: sandbox-hot}
+  template:
+    metadata:
+      labels: {app: sandbox-hot}
+    spec:
+      containers:
+      - name: app
+        image: python:3.12-slim
+        command: ["python3", "-u", "/code/sandbox_server.py"]
+        env:
+        - {name: HOT_MB, value: "60"}
+        - {name: COLD_MB, value: "30"}
+        - {name: P_COLD, value: "0.05"}
+        - {name: COMPRESSIBLE, value: "0.5"}
+        - {name: FILL, value: "zero"}
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet: {path: /, port: 8080}
+          periodSeconds: 2
+        resources:
+          requests: {memory: 128Mi, cpu: 20m}
+          limits:   {memory: 512Mi}
+        volumeMounts:
+        - {name: code, mountPath: /code}
+      volumes:
+      - name: code
+        configMap: {name: sandbox-code}

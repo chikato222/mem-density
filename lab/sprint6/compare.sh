@@ -9,14 +9,23 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); S4="$HERE/../sprint4"; BENCH="$HERE/../sprint3/bench.sh"
 PODS=${PODS:-"17 20 23"}; REPEATS=${REPEATS:-3}; MODES=${MODES:-"base memd"}
-export SETTLE=${SETTLE:-120} FILL=${FILL:-zero} P_COLD=${P_COLD:-0.02} REQUEST=${REQUEST:-128Mi}
+export SETTLE=${SETTLE:-120} FILL=${FILL:-zero} P_COLD=${P_COLD:-0.02} REQUEST=${REQUEST:-128Mi} HOT_RATIO=${HOT_RATIO:-0}
 MEMD=${MEMD:-$HERE/../../agent/target/release/memd}; MEMD_ARGS=${MEMD_ARGS:-}
 RUN_ID=${RUN_ID:-cmp-$(date +%Y%m%d-%H%M)}
 OUT="$HERE/results"; mkdir -p "$OUT"
 [ -x "$MEMD" ] || { echo "memd がありません: $MEMD（agent で cargo build --release）"; exit 1; }
-MEMD_PID=
-trap '[ -n "$MEMD_PID" ] && kill $MEMD_PID 2>/dev/null' EXIT
-echo "RUN_ID=$RUN_ID  MODES=$MODES  SETTLE=$SETTLE  FILL=$FILL  P_COLD=$P_COLD  REQUEST=$REQUEST  MEMD_ARGS=$MEMD_ARGS"
+MEMD_PID=; BENCH_PID=
+# 終わり方にかかわらず（失敗・Ctrl+C・kill でも）memd を止め、ベンチの Pod を 0 に戻す。
+# 残したまま VM の電源を切ると、次の起動で k3s が全部を起こし直してノードが詰まる（スプリント13の教訓）
+cleanup() {
+  rc=$?
+  [ -z "$BENCH_PID" ] || kill "$BENCH_PID" 2>/dev/null || true
+  [ -z "$MEMD_PID" ] || kill "$MEMD_PID" 2>/dev/null || true
+  [ "$rc" -eq 0 ] || bash "$S4/reset-node.sh" || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM   # 前面で待たず、bench.sh は裏で動かして wait する（kill の trap がすぐ動くように）
+echo "RUN_ID=$RUN_ID  MODES=$MODES  SETTLE=$SETTLE  FILL=$FILL  P_COLD=$P_COLD  REQUEST=$REQUEST  HOT_RATIO=$HOT_RATIO  MEMD_ARGS=$MEMD_ARGS"
 
 bash "$S4/set-swap-behavior.sh" LimitedSwap
 for n in $PODS; do
@@ -32,7 +41,9 @@ for n in $PODS; do
         KUBECTL="${KUBECTL:-kubectl}" "$MEMD" run $MEMD_ARGS > "$OUT/memd-$RUN_ID-$n-$r.jsonl" 2> "$OUT/memd-$RUN_ID-$n-$r.err" &
         MEMD_PID=$!
       fi
-      bash "$BENCH" "$n" 60 20 "$RUN_ID-$mode" || echo "  （この回は失敗。続けます）"
+      bash "$BENCH" "$n" 60 20 "$RUN_ID-$mode" & BENCH_PID=$!
+      wait "$BENCH_PID" || echo "  （この回は失敗。続けます）"
+      BENCH_PID=
       if [ -n "$MEMD_PID" ]; then
         # memd が測定の途中で止まっていたら、その回は「memd あり」と言えないので無効にする
         if ! kill -0 "$MEMD_PID" 2>/dev/null; then
