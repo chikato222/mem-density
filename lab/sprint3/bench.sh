@@ -22,6 +22,10 @@ TMP=$(mktemp -d); SAMPLER=
 # 後片付け。ここで失敗しても ERR（＝失敗の記録）が起きないよう、先に ERR を外して、どの命令も必ず成功させる。
 # 失敗や中断（Ctrl+C・kill）で終わるときは、Pod も 0 に戻す（残したまま電源を切ると、次の起動で全部が起き上がってノードが詰まる。スプリント13の教訓）。
 # 成功したときは Pod を残す（従来どおり。次の reset-node.sh が片付ける）。
+CHILD=
+# 長く待つ命令（sleep・rollout status・負荷生成）は、裏で動かして wait で待つ。
+# 前面で待っていると、kill（SIGTERM）の trap がその命令の終わりまで遅れ、Pod を残したまま最大5分待つことになる
+run() { "$@" & CHILD=$!; local rc=0; wait "$CHILD" || rc=$?; CHILD=; return "$rc"; }
 cleanup() {
   rc=$?; trap - ERR
   [ -z "$SAMPLER" ] || kill "$SAMPLER" 2>/dev/null || true
@@ -31,7 +35,7 @@ cleanup() {
   rm -rf "$TMP"
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap '[ -z "$CHILD" ] || kill "$CHILD" 2>/dev/null; exit 130' INT TERM
 
 SWAP_BEHAVIOR=$(kubectl get --raw "/api/v1/nodes/$(hostname)/proxy/configz" \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubeletconfig"].get("memorySwap",{}).get("swapBehavior","NoSwap") or "NoSwap")')
@@ -60,12 +64,12 @@ kubectl -n bench set resources deployment/sandbox-hot --requests=memory="$REQUES
 kubectl -n bench scale deployment sandbox --replicas="$N_COLD" >/dev/null
 kubectl -n bench scale deployment sandbox-hot --replicas="$N_HOT" >/dev/null
 # 全部が準備完了になるまで最大5分待つ（メモリ不足で起動できない Pod があっても先へ進む）
-kubectl -n bench rollout status deployment sandbox --timeout=300s || echo "  （一部の Pod が準備完了になりませんでした）"
-[ "$N_HOT" -eq 0 ] || kubectl -n bench rollout status deployment sandbox-hot --timeout=300s || echo "  （一部の熱い Pod が準備完了になりませんでした）"
+run kubectl -n bench rollout status deployment sandbox --timeout=300s || echo "  （一部の Pod が準備完了になりませんでした）"
+[ "$N_HOT" -eq 0 ] || run kubectl -n bench rollout status deployment sandbox-hot --timeout=300s || echo "  （一部の熱い Pod が準備完了になりませんでした）"
 kubectl get nodes 2>/dev/null | grep -q " Ready" || fail "node not ready"
 
 echo "== 2. 落ち着くまで${SETTLE}秒待つ =="
-sleep "$SETTLE"
+run sleep "$SETTLE"
 
 echo "== 3. ${DUR}秒間 測定（${RATE} req/s） =="
 ( while true; do python3 "$HERE/metrics.py"; sleep 5; done ) > "$TMP/metrics.jsonl" &
@@ -76,7 +80,7 @@ for p in json.load(sys.stdin)["items"]:
     ok = any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[]))
     if ok and p["status"].get("podIP"): print(p["status"]["podIP"])')
 [ -n "$IPS" ] || fail "no ready pods"
-python3 "$HERE/loadgen.py" "$DUR" "$RATE" $IPS > "$TMP/load.json"
+run python3 "$HERE/loadgen.py" "$DUR" "$RATE" $IPS > "$TMP/load.json"
 kill $SAMPLER 2>/dev/null || true; SAMPLER=
 
 echo "== 4. まとめ =="
