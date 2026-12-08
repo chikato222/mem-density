@@ -11,8 +11,9 @@ for path in sys.argv[1:]:
     skips = Counter()
     for r in rows:
         skips.update(r.get("skips", {}))
-    total = sum(r["reclaimed_mb"] for r in rows)
-    failed = sum(r["pods_failed"] for r in rows)
+    # 行の種類によって項目がない（貸し出しのイベント行など）。無い項目は 0 として数える
+    total = sum(r.get("reclaimed_mb", 0) for r in rows)
+    failed = sum(r.get("pods_failed", 0) for r in rows)
     paused = sum(1 for r in rows if r.get("skips", {}).get("NodeUnderPressure"))
     print(f"{path.split('/')[-1]}: {len(rows)}回, 追い出し合計 {total:.0f}MB, 失敗 {failed}, "
           f"ノードが苦しくて休んだ回 {paused}, 見送り理由 {dict(skips)}")
