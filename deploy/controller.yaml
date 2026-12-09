@@ -1,0 +1,78 @@
+# density-controller：各ノードの memd の報告（NodeMemoryReport）を集めて、節約額を出す（段階3、ADR-0015）。
+# 先に CRD を入れる：kubectl apply -f deploy/crd-nodememoryreport.json
+# memd と同じく、段階3の MVP ではイメージを作らず、ノードに置いた実行ファイルを使う（/opt/memd/density-controller）。
+# 手順は lab/stage3/README.md。このコントローラーは読むだけで、何も書き換えない。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: density-controller
+  namespace: mem-density
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: density-controller
+rules:
+  - apiGroups: ["mem-density.io"]
+    resources: ["nodememoryreports"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: density-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: density-controller
+subjects:
+  - kind: ServiceAccount
+    name: density-controller
+    namespace: mem-density
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: density-controller
+  namespace: mem-density
+  labels: {app: density-controller}
+spec:
+  replicas: 1                     # 読むだけなので 1 つで足りる（落ちても再起動で済む）
+  selector:
+    matchLabels: {app: density-controller}
+  template:
+    metadata:
+      labels: {app: density-controller}
+    spec:
+      serviceAccountName: density-controller
+      containers:
+        - name: controller
+          image: ubuntu:24.04     # 実行ファイルはノードから借りる（memd と同じ）
+          command: ["/opt/memd/density-controller"]
+          # ノード 1 台の月額を入れると、金額も出る（例：Hetzner CX23 は約 6 EUR。値は自分の環境に合わせる）
+          args: ["run", "--listen", "0.0.0.0:8080", "--node-price-month", "6", "--currency", "EUR"]
+          ports:
+            - {name: http, containerPort: 8080}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - {name: bin, mountPath: /opt/memd, readOnly: true}
+      volumes:
+        - name: bin
+          hostPath: {path: /opt/memd, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: density-controller
+  namespace: mem-density
+spec:
+  selector: {app: density-controller}
+  ports:
+    - {name: http, port: 8080, targetPort: http}

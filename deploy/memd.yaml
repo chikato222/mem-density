@@ -21,6 +21,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # 段階3（--report）：自分のノードの NodeMemoryReport を書く（ADR-0015）。
+  # RBAC では「自分のノードの分だけ」に絞れないので、今はどのノードの分も書ける（未確定・後で見直す点）
+  - apiGroups: ["mem-density.io"]
+    resources: ["nodememoryreports"]
+    verbs: ["get", "create", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -59,6 +64,7 @@ spec:
           # 自分自身（mem-density 名前空間）も追い出しの対象から外す
           # 冷えた量（MGLRU）を使うときは "--cold-aware --lru-gen /host/debug/lru_gen" も足し、下の debug ボリュームを有効にする
           # 段階2の swap 貸し出しを試すときは "--lend-swap" を足す（ADR-0011、まだ実験中なので既定では off）
+          # 段階3の報告（NodeMemoryReport）を書くときは "--report" を足す（先に deploy/crd-nodememoryreport.json を入れる、ADR-0015）
           args: ["run", "--root", "/host/cgroup", "--exclude-ns", "mem-density"]
           env:
             - name: NODE_NAME       # このノードの Pod だけを Kubernetes に聞く

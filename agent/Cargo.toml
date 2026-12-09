@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cgroupfs", "crates/policy", "crates/memd"]
+members = ["crates/cgroupfs", "crates/policy", "crates/memd", "crates/report", "crates/controller"]
 
 [workspace.package]
 edition = "2021"
