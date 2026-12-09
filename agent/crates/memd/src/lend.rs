@@ -23,6 +23,9 @@ use std::process::Command;
 pub struct LendTick {
     /// 貸している合計（上限 − もとの値 の合計、バイト）
     pub lent: u64,
+    /// 貸した分のうち、実際に使われている量（コンテナごとの「swap 使用量 − もとの値」の正の部分の合計）。
+    /// 段階3の節約額の元になる（ADR-0015）
+    pub lent_used: u64,
     pub raised: u32,
     pub lowered: u32,
     pub failed: u32,
@@ -148,7 +151,13 @@ fn apply(
         }
     }
     t.lent = boxes.iter().zip(&now).map(|(b, n)| n.saturating_sub(b.base)).sum();
+    t.lent_used = lent_used(boxes);
     now
+}
+
+/// もとの上限を超えて使っている swap の合計。LimitedSwap だけなら、この分は RAM に置くしかなかった。
+fn lent_used(boxes: &[SwapBox]) -> u64 {
+    boxes.iter().map(|b| b.current.saturating_sub(b.base)).sum()
 }
 
 /// 貸した上限をすべて、もとの値に戻す（`memd restore`、memd の終了時、貸し出し off での起動時）。
@@ -362,6 +371,13 @@ mod tests {
         assert_eq!((t.lowered, t.raised, t.failed), (0, 0, 1));
         assert_eq!(wrote, vec![(PathBuf::from("/a"), 152 << 20)]); // /b は広げない
         assert_eq!(t.lent, 200 << 20); // /a は 300 のまま
+        // 使用中は「もとの値を超えた分」だけ：/a は 120 − 100 = 20、/b はもとの値以内なので 0
+        assert_eq!(t.lent_used, 20 << 20);
+    }
+
+    #[test]
+    fn lent_used_counts_only_usage_above_base() {
+        assert_eq!(lent_used(&[b(100, 200, 150), b(100, 100, 100), b(100, 200, 40)]), 50 << 20);
     }
 
     #[test]

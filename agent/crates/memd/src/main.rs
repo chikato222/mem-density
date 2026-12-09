@@ -10,6 +10,8 @@
 //!                [--lend-swap] [--state FILE] [--meminfo FILE] [--no-systemd] [--swap-reserve 0.2]
 //!                [--cold-aware] [--cold-age-s 120] [--age-interval 60] [--lru-gen FILE]
 //!                               --lend-swap：余っている swap をコンテナに貸す（段階2、ADR-0011）
+//!                [--report] [--report-interval 30]
+//!                               --report：ノードの状態を NodeMemoryReport に書く（段階3、ADR-0015。NODE_NAME が要る）
 //!   memd restore [--state FILE] [--root DIR]  貸した swap の上限をすべて、もとの値に戻す
 //!                               （memd run も、止めたとき・--lend-swap なしで起動したときに同じことをする）
 //!
@@ -18,6 +20,7 @@
 
 mod lend;
 mod meta;
+mod report;
 mod stop;
 
 /// println! の代わり。`memd plan | head` のように読み手が先に閉じても panic せず、静かに終わる。
@@ -47,6 +50,8 @@ const USAGE: &str = "使い方:
                [--lend-swap] [--state FILE] [--meminfo FILE] [--no-systemd] [--swap-reserve 0.2]
                [--cold-aware] [--cold-age-s 120] [--age-interval 60] [--lru-gen FILE]
                --cold-aware：MGLRU で冷えた量を読み、冷えた量が少ない（hot な）コンテナには swap を貸さない
+               [--report] [--report-interval 30]
+               --report：ノードの状態を NodeMemoryReport に書く（段階3。環境変数 NODE_NAME が要る）
                memory.reclaim（と --lend-swap なら memory.swap.max）に実際に書く
   memd restore [--state FILE] [--root DIR]  貸した swap の上限をすべて、もとの値に戻す
 ※ メモリ実験は必ず VM の中で。詳しくは agent/README.md";
@@ -78,6 +83,9 @@ struct Args {
     meminfo: PathBuf,
     /// swap の上限を systemd 経由で書くか
     systemd: bool,
+    /// ノードの状態を NodeMemoryReport に書く（--report、段階3）
+    report: bool,
+    report_every: Duration,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -120,6 +128,8 @@ fn parse_args() -> Result<Args, String> {
         systemd: !a.iter().any(|x| x == "--no-systemd")
             && val("--root").is_none()
             && std::path::Path::new("/run/systemd/system").exists(),
+        report: a.iter().any(|x| x == "--report"),
+        report_every: Duration::from_secs(num("--report-interval", 30)?.max(5)),
     })
 }
 
@@ -314,6 +324,8 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
         lend::Lender::load(c, args.meminfo.clone(), args.state.clone(), args.systemd)
     });
     let mut aged_at: Option<Instant> = None;
+    // 段階3：ノードの状態を報告する。準備できない（NODE_NAME が無いなど）なら、始める前に止める
+    let mut reporter = if args.report { Some(report::Reporter::new(args.report_every)?) } else { None };
     loop {
         if stop::requested() {
             // 止めるときは、貸した上限をもとの値に戻してから終わる
@@ -370,6 +382,7 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
                 .collect();
             l.tick(node.full.avg10, &input, &cold)
         });
+        let pod_count = list.len() as u32;
         let (mut asked, mut done, mut acted, mut failed) = (0u64, 0u64, 0u32, 0u32);
         let mut skips: HashMap<String, u32> = HashMap::new();
         for p in list {
@@ -410,9 +423,14 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
             "skips": skips,
             "took_ms": tick.elapsed().as_millis() as u64,
         });
+        let (lent_b, lent_used_b) = match &lent {
+            Some(Ok(l)) => (l.lent, l.lent_used),
+            _ => (0, 0),
+        };
         match lent {
             Some(Ok(l)) => {
                 line["swap_lent_mb"] = ((l.lent as f64 / MB * 10.0).round() / 10.0).into();
+                line["swap_lent_used_mb"] = ((l.lent_used as f64 / MB * 10.0).round() / 10.0).into();
                 line["swap_raised"] = l.raised.into();
                 line["swap_lowered"] = l.lowered.into();
                 line["swap_failed"] = l.failed.into();
@@ -429,6 +447,30 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
             line["cold_mb"] = ((cold.values().sum::<u64>() as f64 / MB * 10.0).round() / 10.0).into();
             if let Some(e) = cold_note {
                 line["cold_error"] = e.into();
+            }
+        }
+        if let Some(r) = reporter.as_mut().filter(|r| args.once || r.due(tick)) {
+            let res = cgroupfs::node_swap(&args.meminfo)
+                .and_then(|(st, sf)| Ok((report::mem_total(&args.meminfo)?, st, sf)))
+                .map_err(|e| format!("meminfo: {e}"))
+                .and_then(|(mt, st, sf)| {
+                    let i = report::Inputs {
+                        mem_total: mt,
+                        swap_total: st,
+                        swap_free: sf,
+                        lend_swap: args.lend_swap,
+                        lent: lent_b,
+                        lent_used: lent_used_b,
+                        psi_some: node.some.avg10,
+                        psi_full: node.full.avg10,
+                        pods: pod_count,
+                        now: t as u64,
+                    };
+                    r.send(report::build_spec(&r.node, &i))
+                });
+            match res {
+                Ok(()) => line["reported"] = true.into(),
+                Err(e) => line["report_error"] = e.into(),
             }
         }
         out!("{line}");

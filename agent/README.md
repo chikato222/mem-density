@@ -9,7 +9,9 @@ Kubernetes の上で常駐させる手順は [lab/sprint8](../lab/sprint8/README
 |---|---|
 | `crates/cgroupfs` | `/sys/fs/cgroup` のファイルを読む・書く（Pod 探し、PSI の読み取り、memory.reclaim） |
 | `crates/policy` | 「どの Pod から何MB追い出すか」の計算だけ。ファイルに触らないのでテストしやすい |
-| `crates/memd` | コマンド本体（`meta.rs` は Pod の名前・名前空間・注釈を調べる部分） |
+| `crates/memd` | コマンド本体（`meta.rs` は Pod の名前・名前空間・注釈を調べる部分、`report.rs` は段階3の報告） |
+| `crates/report` | 段階3：報告の入れ物（CRD `NodeMemoryReport`）と節約額の計算。純粋な計算だけ |
+| `crates/controller` | 段階3：`density-controller`。全ノードの報告を集めて、節約額を出す（読むだけ） |
 
 外部ライブラリは kube-rs（Kubernetes の API）、tokio、serde_json です。
 
@@ -49,3 +51,12 @@ sudo ./target/release/memd restore --state /root/swap-base.tsv           # 貸�
 2. 別のターミナルで `watch -n2 sudo ./target/release/memd plan` を実行。
 3. **見どころ**：PSI が低い Pod ほど「追い出してよい量」が多く、PSI が 0.1% に近い Pod は 0 になる。
    ノード全体の PSI full が 5% を超えると、全部「停止」になる。これが「性能を守りながら詰め込む」仕組みの核心です。
+
+## 段階3：節約額を見る（`--report` と `density-controller`）
+設計は [ADR-0015](../docs/adr/0015-cluster-controller.md)、試し方は [lab/stage3](../lab/stage3/README.md)。
+```bash
+# クラスタなしで、計算だけ試す（自分の PC でも安全）
+cargo run -q -p density-controller -- simulate ../lab/stage3/sample-reports.json --node-price-month 6
+# VM の中で：memd に自分のノードの状態を報告させる（NODE_NAME が要る。DaemonSet では自動で入る）
+NODE_NAME=$(hostname) sudo -E ./target/release/memd run --lend-swap --report
+```

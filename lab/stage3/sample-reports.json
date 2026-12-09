@@ -1,0 +1,6 @@
+[
+  {"nodeName":"node-a","observedAt":1765260000,"memdVersion":"0.1.0","memTotalBytes":4089446400,"swapTotalBytes":4294963200,"swapFreeBytes":1073741824,"lendSwap":true,"swapLentBytes":838860800,"swapLentUsedBytes":629145600,"nodePsiSome":1.2,"nodePsiFull":0.3,"pods":30},
+  {"nodeName":"node-b","observedAt":1765260005,"memdVersion":"0.1.0","memTotalBytes":4089446400,"swapTotalBytes":4294963200,"swapFreeBytes":1610612736,"lendSwap":true,"swapLentBytes":524288000,"swapLentUsedBytes":314572800,"nodePsiSome":0.4,"nodePsiFull":0.0,"pods":28},
+  {"nodeName":"node-c","observedAt":1765260003,"memdVersion":"0.1.0","memTotalBytes":4089446400,"swapTotalBytes":4294963200,"swapFreeBytes":41943040,"lendSwap":true,"swapLentBytes":943718400,"swapLentUsedBytes":901775360,"nodePsiSome":22.0,"nodePsiFull":7.5,"pods":31},
+  {"nodeName":"node-d","observedAt":1765259000,"memdVersion":"0.1.0","memTotalBytes":4089446400,"swapTotalBytes":4294963200,"swapFreeBytes":2147483648,"lendSwap":true,"swapLentBytes":209715200,"swapLentUsedBytes":104857600,"nodePsiSome":0.0,"nodePsiFull":0.0,"pods":26}
+]
