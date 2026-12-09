@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// server-side apply で使う「書き手の名前」。同じ欄を別の書き手が書いていたら、memd の値で上書きする
 const FIELD_MANAGER: &str = "memd";
+/// 報告 1 回にかけてよい時間。API サーバーが止まっても、memd の本業（回収・貸し出し）を待たせない
+const SEND_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct Reporter {
     rt: tokio::runtime::Runtime,
@@ -82,7 +84,7 @@ impl Reporter {
         self.last = Some(Instant::now());
         let node = self.node.clone();
         let client = self.client.take();
-        let (client, r) = self.rt.block_on(async move {
+        let work = async move {
             let client = match client {
                 Some(c) => c,
                 None => match kube::Client::try_default().await {
@@ -98,7 +100,12 @@ impl Reporter {
                 .map(|_| ())
                 .map_err(|e| format!("NodeMemoryReport を書けません: {e}"));
             (Some(client), r)
-        });
+        };
+        // 時間切れなら、接続を捨てて次の回に作り直す
+        let (client, r) = self
+            .rt
+            .block_on(async { tokio::time::timeout(SEND_TIMEOUT, work).await })
+            .unwrap_or_else(|_| (None, Err(format!("NodeMemoryReport の書き込みが {} 秒で終わりませんでした", SEND_TIMEOUT.as_secs()))));
         // 失敗したら接続を捨てる（次の回に作り直す）
         self.client = if r.is_ok() { client } else { None };
         r
