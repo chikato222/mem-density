@@ -2,31 +2,39 @@
 //!
 //! 使い方:
 //!   density-controller crd                       CRD（NodeMemoryReport）を JSON で出す（kubectl apply -f - に渡す）
-//!   density-controller simulate FILE [--node-price-month 6] [--currency EUR] [--now 秒]
-//!                                                報告の JSON から節約額を計算して表示（クラスタなしで試せる）
+//!   density-controller simulate FILE [--node-price-month 6] [--currency EUR] [--now 秒] [--full NODE,NODE]
+//!                                                報告の JSON から節約額と空き枠・満員の判定を計算して表示（クラスタなしで試せる）
 //!   density-controller run [--listen 0.0.0.0:8080] [--interval 30] [--stale-after 120]
 //!                          [--psi-full-limit 5] [--node-price-month 6] [--currency EUR]
 //!                                                報告を見張り、interval ごとにまとめを JSON の1行で出す。
 //!                                                HTTP で / （表）、/summary（JSON）、/metrics（Prometheus）を返す。
 //!
-//! このコントローラーは読むだけで、ノードにも Pod にも何も書かない（MVP の範囲、ADR-0015）。
+//! 満員の判定（ADR-0016）の設定：[--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5]
+//!
+//! このコントローラーは読むだけで、ノードにも Pod にも何も書かない（ADR-0015）。
+//! 満員の判定も、今は dry-run（ログと /admit に出すだけ）。Taint を実際に付けるのは VM で確かめてから（ADR-0016）。
 
 use futures::StreamExt;
 use kube::runtime::{reflector, watcher, WatchStreamExt};
 use kube::{Api, CustomResourceExt};
+use report::admit::{plan, plan_to_prometheus, AdmitConfig, Plan, FULL_TAINT_KEY};
 use report::{summarize, to_prometheus, NodeMemoryReport, NodeMemoryReportSpec, SavingsConfig, Summary};
+use std::collections::BTreeSet;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const USAGE: &str = "使い方:
   density-controller crd                     CRD を JSON で出す（kubectl apply -f - に渡す）
-  density-controller simulate FILE [--node-price-month 6] [--currency EUR] [--now 秒]
-                                             報告の JSON から節約額を計算（クラスタなしで試せる）
+  density-controller simulate FILE [--node-price-month 6] [--currency EUR] [--now 秒] [--full NODE,NODE]
+                                             報告の JSON から節約額と、空き枠・満員の判定を計算（クラスタなしで試せる）
+                                             --full は「前回満員だったノード」（行ったり来たりしない仕組みを試す）
   density-controller run [--listen 0.0.0.0:8080] [--interval 30] [--stale-after 120]
                          [--psi-full-limit 5] [--node-price-month 6] [--currency EUR]
-                                             報告を見張り、まとめを出す。HTTP で / /summary /metrics
-詳しくは agent/README.md と docs/adr/0015-cluster-controller.md";
+                                             報告を見張り、まとめを出す。HTTP で / /summary /metrics /admit
+満員の判定の設定: [--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5]（今は dry-run、何も書かない）
+詳しくは agent/README.md と docs/adr/0015-cluster-controller.md、0016-scheduler-feedback.md";
 
 struct Args {
     cmd: String,
@@ -34,7 +42,10 @@ struct Args {
     listen: String,
     interval: Duration,
     now: Option<u64>,
+    /// simulate で「前回満員だったノード」として扱う名前
+    prev_full: BTreeSet<String>,
     cfg: SavingsConfig,
+    admit: AdmitConfig,
 }
 
 fn parse_args(a: &[String]) -> Result<Args, String> {
@@ -49,6 +60,14 @@ fn parse_args(a: &[String]) -> Result<Args, String> {
         node_price_month: num("--node-price-month")?,
         currency: val("--currency").unwrap_or(d.currency),
     };
+    let ad = AdmitConfig::default();
+    let admit = AdmitConfig {
+        stale_after_s: cfg.stale_after_s,
+        swap_reserve_pct: num("--swap-reserve-pct")?.unwrap_or(ad.swap_reserve_pct),
+        pod_footprint_bytes: num("--pod-footprint-mb")?.map(|v| (v * 1024.0 * 1024.0) as u64),
+        max_full_fraction: num("--max-full-fraction")?.unwrap_or(ad.max_full_fraction),
+        ..ad
+    };
     Ok(Args {
         cmd: a.get(1).cloned().unwrap_or_else(|| "help".into()),
         // simulate のファイル名：コマンドの次の、-- で始まらない引数
@@ -56,7 +75,9 @@ fn parse_args(a: &[String]) -> Result<Args, String> {
         listen: val("--listen").unwrap_or_else(|| "0.0.0.0:8080".into()),
         interval: Duration::from_secs(num("--interval")?.map_or(30, |v| v as u64).max(1)),
         now: num("--now")?.map(|v| v as u64),
+        prev_full: val("--full").map(|v| v.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default(),
         cfg,
+        admit,
     })
 }
 
@@ -113,6 +134,34 @@ fn table(s: &Summary) -> String {
     o
 }
 
+/// 満員の判定を人が読む表にする（simulate と / で使う）。
+fn admit_table(p: &Plan) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let mut o = format!(
+        "\n満員の判定（dry-run。満員なら Taint {FULL_TAINT_KEY}:NoSchedule を付ける予定）: 満員 {} 台、空いているノードにあと {} Pod\n",
+        p.full.len(),
+        p.slots_open
+    );
+    if p.capped > 0 {
+        o.push_str(&format!("注意: {} 台は満員だが、上限（--max-full-fraction）のため空きのままにした。ノードを足す合図\n", p.capped));
+    }
+    o.push_str(&format!("{:<24} {:<6} {:<10} {:>6} {:>10} {:>8}\n", "ノード", "満員", "理由", "空き枠", "1Pod MB", "PSIfull"));
+    for d in &p.nodes {
+        let opt = |v: Option<String>| v.unwrap_or_else(|| "-".into());
+        o.push_str(&format!(
+            "{:<24} {:<6} {:<10} {:>6} {:>10} {:>8.2}{}\n",
+            d.node,
+            if d.full { "はい" } else { "-" },
+            d.reason,
+            opt(d.slots.map(|x| x.to_string())),
+            opt(d.footprint_bytes.map(|x| format!("{:.0}", x as f64 / MB))),
+            d.psi_full,
+            if d.changed { "  ← 変わる" } else { "" }
+        ));
+    }
+    o
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
@@ -155,6 +204,7 @@ fn simulate(args: &Args) -> Result<(), String> {
     // 時刻を指定しなければ、いちばん新しい報告の時刻を「今」とする（サンプルが古い扱いにならないように）
     let now = args.now.unwrap_or_else(|| reps.iter().map(|r| r.observed_at).max().unwrap_or(0));
     print!("{}", table(&summarize(&args.cfg, &reps, now)));
+    print!("{}", admit_table(&plan(&args.admit, &reps, &args.prev_full, now)));
     Ok(())
 }
 
@@ -175,33 +225,39 @@ async fn run(args: &Args) -> Result<(), String> {
     reader.wait_until_ready().await.map_err(|e| format!("NodeMemoryReport を読めません（CRD は入っていますか？）: {e}"))?;
 
     let listener = tokio::net::TcpListener::bind(&args.listen).await.map_err(|e| format!("{}: {e}", args.listen))?;
-    let snap = {
+    let reports = {
         let reader = reader.clone();
-        let cfg = args.cfg.clone();
-        move || {
-            let reps: Vec<_> = reader.state().iter().map(|r| r.spec.clone()).collect();
-            summarize(&cfg, &reps, now_s())
-        }
+        move || reader.state().iter().map(|r| r.spec.clone()).collect::<Vec<_>>()
     };
+    let snap = {
+        let reports = reports.clone();
+        let cfg = args.cfg.clone();
+        move || summarize(&cfg, &reports(), now_s())
+    };
+    // 満員の判定は interval ごとに 1 回だけ作り、HTTP はその最新を返す（前回の結果を使って行ったり来たりを防ぐため）
+    let last_plan: Arc<Mutex<Plan>> = Arc::new(Mutex::new(plan(&args.admit, &[], &BTreeSet::new(), now_s())));
     let serve = {
         let snap = snap.clone();
+        let last_plan = last_plan.clone();
         async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else { continue };
                 let s = snap();
+                let p = last_plan.lock().map(|p| p.clone()).unwrap_or_else(|e| e.into_inner().clone());
                 tokio::spawn(async move {
                     let mut buf = [0u8; 1024];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let path = req.split_whitespace().nth(1).unwrap_or("/");
                     let (ctype, body) = match path {
-                        "/metrics" => ("text/plain; version=0.0.4", to_prometheus(&s)),
+                        "/metrics" => ("text/plain; version=0.0.4", to_prometheus(&s) + &plan_to_prometheus(&p)),
                         "/summary" => ("application/json", serde_json::to_string(&s).unwrap_or_default()),
+                        "/admit" => ("application/json", serde_json::to_string(&p).unwrap_or_default()),
                         _ => (
                             "text/html; charset=utf-8",
                             format!(
                                 "<!DOCTYPE html><meta charset=utf-8><meta http-equiv=refresh content=10><title>mem-density</title><pre>{}</pre>",
-                                html_escape(&table(&s))
+                                html_escape(&(table(&s) + &admit_table(&p)))
                             ),
                         ),
                     };
@@ -213,8 +269,20 @@ async fn run(args: &Args) -> Result<(), String> {
     };
     tokio::spawn(serve);
     eprintln!("{}", serde_json::json!({ "listening": args.listen }));
+    let mut prev_full = BTreeSet::new();
     loop {
         println!("{}", serde_json::to_string(&snap()).unwrap_or_default());
+        let p = plan(&args.admit, &reports(), &prev_full, now_s());
+        // 変わったときだけ出す（dry-run：ノードには何も書かない）
+        let changed: Vec<_> = p.nodes.iter().filter(|d| d.changed).collect();
+        if !changed.is_empty() || p.capped > 0 {
+            println!(
+                "{}",
+                serde_json::json!({ "admit_dry_run": { "full": p.full, "changed": changed, "capped": p.capped, "slotsOpen": p.slots_open } })
+            );
+        }
+        prev_full = p.full.iter().cloned().collect();
+        *last_plan.lock().unwrap_or_else(|e| e.into_inner()) = p;
         tokio::time::sleep(args.interval).await;
     }
 }
@@ -247,6 +315,12 @@ mod tests {
         assert_eq!(a.interval, Duration::from_secs(30));
         assert!(parse_args(&s(&["x", "run", "--interval", "abc"])).is_err());
         assert_eq!(parse_args(&s(&["x", "run", "--listen", "1.2.3.4:9"])).unwrap().file, None);
+        // 満員の判定の設定
+        let a = parse_args(&s(&["x", "simulate", "f", "--full", "a,b", "--pod-footprint-mb", "256", "--stale-after", "60"])).unwrap();
+        assert_eq!(a.prev_full, ["a", "b"].iter().map(|x| x.to_string()).collect());
+        assert_eq!(a.admit.pod_footprint_bytes, Some(256 << 20));
+        assert_eq!(a.admit.stale_after_s, 60);
+        assert_eq!(a.admit.max_full_fraction, 0.5);
     }
 
     #[test]

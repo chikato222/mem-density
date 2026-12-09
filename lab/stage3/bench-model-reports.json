@@ -1,0 +1,8 @@
+[
+  {"nodeName":"bench-26pods","observedAt":1765260000,"memdVersion":"0.1.0","memTotalBytes":3984588800,"memAvailableBytes":157286400,"swapTotalBytes":4294967296,"swapFreeBytes":1191182336,"lendSwap":true,"swapLentBytes":0,"swapLentUsedBytes":0,"nodePsiSome":0.0,"nodePsiFull":0.0,"pods":26},
+  {"nodeName":"bench-27pods","observedAt":1765260000,"memdVersion":"0.1.0","memTotalBytes":3984588800,"memAvailableBytes":157286400,"swapTotalBytes":4294967296,"swapFreeBytes":944766976,"lendSwap":true,"swapLentBytes":0,"swapLentUsedBytes":0,"nodePsiSome":0.0,"nodePsiFull":0.0,"pods":27},
+  {"nodeName":"bench-28pods","observedAt":1765260000,"memdVersion":"0.1.0","memTotalBytes":3984588800,"memAvailableBytes":157286400,"swapTotalBytes":4294967296,"swapFreeBytes":698351616,"lendSwap":true,"swapLentBytes":0,"swapLentUsedBytes":0,"nodePsiSome":0.0,"nodePsiFull":0.0,"pods":28},
+  {"nodeName":"bench-29pods","observedAt":1765260000,"memdVersion":"0.1.0","memTotalBytes":3984588800,"memAvailableBytes":157286400,"swapTotalBytes":4294967296,"swapFreeBytes":451936256,"lendSwap":true,"swapLentBytes":0,"swapLentUsedBytes":0,"nodePsiSome":0.0,"nodePsiFull":0.0,"pods":29},
+  {"nodeName":"bench-30pods","observedAt":1765260000,"memdVersion":"0.1.0","memTotalBytes":3984588800,"memAvailableBytes":157286400,"swapTotalBytes":4294967296,"swapFreeBytes":205520896,"lendSwap":true,"swapLentBytes":0,"swapLentUsedBytes":0,"nodePsiSome":0.0,"nodePsiFull":0.0,"pods":30},
+  {"nodeName":"bench-31pods","observedAt":1765260000,"memdVersion":"0.1.0","memTotalBytes":3984588800,"memAvailableBytes":116391936,"swapTotalBytes":4294967296,"swapFreeBytes":0,"lendSwap":true,"swapLentBytes":0,"swapLentUsedBytes":0,"nodePsiSome":0.0,"nodePsiFull":0.0,"pods":31}
+]

@@ -24,6 +24,7 @@ pub struct Reporter {
 /// 1 回分の材料（memd の run ループで集めたもの）
 pub struct Inputs {
     pub mem_total: u64,
+    pub mem_available: u64,
     pub swap_total: u64,
     pub swap_free: u64,
     pub lend_swap: bool,
@@ -42,6 +43,7 @@ pub fn build_spec(node: &str, i: &Inputs) -> NodeMemoryReportSpec {
         observed_at: i.now,
         memd_version: env!("CARGO_PKG_VERSION").into(),
         mem_total_bytes: i.mem_total,
+        mem_available_bytes: Some(i.mem_available),
         swap_total_bytes: i.swap_total,
         swap_free_bytes: i.swap_free,
         lend_swap: i.lend_swap,
@@ -53,14 +55,20 @@ pub fn build_spec(node: &str, i: &Inputs) -> NodeMemoryReportSpec {
     }
 }
 
-/// /proc/meminfo の MemTotal（バイト）。
-pub fn mem_total(meminfo: &Path) -> std::io::Result<u64> {
+/// /proc/meminfo の MemTotal と MemAvailable（バイト）。
+///
+/// MemAvailable は「swap に出さずに、新しく使える RAM の見積もり」（カーネルが計算する）。
+/// 空いている RAM（MemFree）に、すぐ捨てられるファイルのキャッシュなどを足したもの。
+pub fn mem_total_available(meminfo: &Path) -> std::io::Result<(u64, u64)> {
     let t = std::fs::read_to_string(meminfo)?;
-    t.lines()
-        .find_map(|l| l.strip_prefix("MemTotal:"))
-        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
-        .map(|kb| kb * 1024)
-        .ok_or_else(|| std::io::Error::other("MemTotal がありません"))
+    let field = |k: &str| {
+        t.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+            .map(|kb| kb * 1024)
+            .ok_or_else(|| std::io::Error::other(format!("{k} がありません")))
+    };
+    Ok((field("MemTotal:")?, field("MemAvailable:")?))
 }
 
 impl Reporter {
@@ -118,21 +126,22 @@ mod tests {
 
     #[test]
     fn spec_carries_inputs() {
-        let i = Inputs { mem_total: 4, swap_total: 8, swap_free: 2, lend_swap: true, lent: 3, lent_used: 1, psi_some: 0.5, psi_full: 0.1, pods: 30, now: 99 };
+        let i = Inputs { mem_total: 4, mem_available: 3, swap_total: 8, swap_free: 2, lend_swap: true, lent: 3, lent_used: 1, psi_some: 0.5, psi_full: 0.1, pods: 30, now: 99 };
         let s = build_spec("n1", &i);
         assert_eq!((s.node_name.as_str(), s.observed_at, s.swap_lent_used_bytes, s.pods), ("n1", 99, 1, 30));
+        assert_eq!(s.mem_available_bytes, Some(3));
         assert_eq!(s.memd_version, env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
-    fn reads_mem_total() {
+    fn reads_mem_total_and_available() {
         let d = std::env::temp_dir().join(format!("memd-report-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let m = d.join("meminfo");
-        std::fs::write(&m, "MemTotal:        3900000 kB\nSwapTotal:       4194300 kB\n").unwrap();
-        assert_eq!(mem_total(&m).unwrap(), 3900000 * 1024);
-        std::fs::write(&m, "SwapTotal: 1 kB\n").unwrap();
-        assert!(mem_total(&m).is_err());
+        std::fs::write(&m, "MemTotal:        3900000 kB\nMemFree:          100000 kB\nMemAvailable:     150000 kB\nSwapTotal:       4194300 kB\n").unwrap();
+        assert_eq!(mem_total_available(&m).unwrap(), (3900000 * 1024, 150000 * 1024));
+        std::fs::write(&m, "MemTotal: 1 kB\nSwapTotal: 1 kB\n").unwrap();
+        assert!(mem_total_available(&m).unwrap_err().to_string().contains("MemAvailable"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

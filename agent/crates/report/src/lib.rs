@@ -5,7 +5,11 @@
 //! 2. `summarize`：報告を集めて、節約額（何台分のノードが要らなくなったか）を計算する。
 //!    ファイルにも API にも触らない、純粋な計算だけなので、テストしやすい。
 //!
+//! 3. `admit`：あと何個 Pod が入るか（空き枠）と、満員の判定（段階3 後半、ADR-0016）。
+//!
 //! 試し方（クラスタなしでできる）：`density-controller simulate レポート.json` （agent/README.md）
+
+pub mod admit;
 
 use kube::CustomResource;
 use schemars::JsonSchema;
@@ -39,6 +43,10 @@ pub struct NodeMemoryReportSpec {
     pub memd_version: String,
     /// ノードの RAM（/proc/meminfo の MemTotal、バイト）
     pub mem_total_bytes: u64,
+    /// ノードの MemAvailable（/proc/meminfo、バイト）。空き枠の計算に使う（ADR-0016）。
+    /// 古い memd は送らないので、無くても読めるようにしておく（無ければ空き枠は「分からない」）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_available_bytes: Option<u64>,
     /// ノードの swap 全体と空き（バイト）
     pub swap_total_bytes: u64,
     pub swap_free_bytes: u64,

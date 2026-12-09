@@ -47,6 +47,13 @@
                     "description": "swap 貸し出し（--lend-swap）が動いているか",
                     "type": "boolean"
                   },
+                  "memAvailableBytes": {
+                    "description": "ノードの MemAvailable（/proc/meminfo、バイト）。空き枠の計算に使う（ADR-0016）。\n古い memd は送らないので、無くても読めるようにしておく（無ければ空き枠は「分からない」）",
+                    "format": "uint64",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
                   "memTotalBytes": {
                     "description": "ノードの RAM（/proc/meminfo の MemTotal、バイト）",
                     "format": "uint64",

@@ -65,3 +65,60 @@ curl -s localhost:8080/metrics     # Prometheus 形式
 kubectl delete -f ~/mem-density/deploy/controller.yaml
 ```
 確かめたいこと：均一ベンチ 29〜30 Pod のとき、`nodes_saved` が段階2の実測（26 → 30 Pod、約 0.13 台分）とどれくらい合うか（ADR-0015 の「未確定 1」）。
+
+---
+
+# 段階3 後半：スケジューラへの反映（第一歩、ADR-0016）
+
+設計：[ADR-0016](../../docs/adr/0016-scheduler-feedback.md)
+
+## 何が増えたか
+| 変更 | ひとことで | なぜ |
+|---|---|---|
+| 報告に `memAvailableBytes` | memd が /proc/meminfo の MemAvailable も送る | 「あと何個入るか」を数えるため |
+| `report::admit` | 空き枠（あと何個 Pod が入るか）と、満員の判定 | スケジューラは request しか見ず、31 個目も送ってくるため |
+| `density-controller` の `/admit` とログの `admit_dry_run` | 判定を見せるだけ（dry-run） | ノードに書く前に、判定が実測と合うかを見るため |
+
+## 新しく出てきた概念
+### Taint と Toleration（汚れと、それを許す印）
+ノードに Taint（例 `mem-density.io/memory-full:NoSchedule`）を付けると、スケジューラは新しい Pod をそのノードに置かなくなる。
+ただし、Pod に同じキーの Toleration（許す印）があれば置ける。すでに動いている Pod は追い出されない（`NoSchedule` の場合）。
+Taint を外せば元どおり。今回は「満員なら付ける」予定で、まだ付けていない（判定だけ）。
+
+### MemAvailable
+/proc/meminfo の 1 行。「swap に出さずに、新しく使える RAM の見積もり」で、カーネルが計算する。
+空き（MemFree）より大きいのがふつう。すぐ捨てられるファイルのキャッシュも数に入るから。
+
+### ヒステリシス（行ったり来たりしない仕組み）
+「空き枠 < 1 で満員、空き枠 ≥ 2 で解除」のように、入る線と出る線をずらす。
+同じ線だと、Pod が 1 個増減するたびに満員・解除がくり返され、Taint の付け外しが止まらなくなる。エアコンの温度調節と同じ考え方。
+
+## 小さな実験 3（自分の PC で、読むだけ）
+```bash
+grep -E 'MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree' /proc/meminfo
+```
+MemAvailable が MemFree より大きいことを確かめる。ブラウザのタブを何枚か開いて、もう一度見ると減っている。
+（ファイルを読むだけ。メモリを回収したりはしないので、自分の PC でも安全）
+
+## 小さな実験 4（クラスタなし）：段階2のベンチの模型で、どこで満員になるか
+```bash
+cd agent
+cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports.json
+```
+`bench-26pods` 〜 `bench-31pods` は、段階2の均一ベンチを Pod 数ごとに数字にしたもの（作り方は ADR-0016）。
+30 Pod と 31 Pod が「満員」になり、31 個目を送らない（実測の天井 30 と同じ）。
+
+**やってみる 1（ヒステリシス）**：前回 29 Pod と 28 Pod のノードが満員だったことにする。
+```bash
+cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports.json --full bench-29pods,bench-28pods
+```
+29 Pod（空き枠 1）は `holding`（満員のまま）、28 Pod（空き枠 2）は解除（`← 変わる`）になる。
+
+**やってみる 2（Pod の大きさを固定）**：`--pod-footprint-mb 400` を付ける。Pod 1 個が大きいと、空き枠が減り、満員が増える。
+
+**やってみる 3（古い memd）**：`simulate ../lab/stage3/sample-reports.json`。MemAvailable が無いので空き枠は `unknown`、PSI full が高い node-c だけは `pressure` で満員になる。
+
+## VM で確かめること（まだ。VM を起動するときに）
+1. 新しい memd を入れ直し（`--report` 付き）、`kubectl get nmr -o yaml` に `memAvailableBytes` があるか。CRD も入れ直す（`kubectl apply -f deploy/crd-nodememoryreport.json`）。
+2. 均一ベンチで Pod を 26 → 31 に増やしながら、`curl -s localhost:8080/admit` の `slots` と `full` を記録する。
+3. 空き枠 0 になる Pod 数が、実際に不合格になる Pod 数（31）の手前かを見る。合わなければ、予備や Pod の大きさの推定を見直す（ADR-0016 の「未確定 1・2」）。
