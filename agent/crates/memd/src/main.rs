@@ -451,11 +451,12 @@ fn run(cg: &CgroupRoot, args: &Args) -> Result<(), String> {
         }
         if let Some(r) = reporter.as_mut().filter(|r| args.once || r.due(tick)) {
             let res = cgroupfs::node_swap(&args.meminfo)
-                .and_then(|(st, sf)| Ok((report::mem_total(&args.meminfo)?, st, sf)))
+                .and_then(|(st, sf)| Ok((report::mem_total_available(&args.meminfo)?, st, sf)))
                 .map_err(|e| format!("meminfo: {e}"))
-                .and_then(|(mt, st, sf)| {
+                .and_then(|((mt, ma), st, sf)| {
                     let i = report::Inputs {
                         mem_total: mt,
+                        mem_available: ma,
                         swap_total: st,
                         swap_free: sf,
                         lend_swap: args.lend_swap,

@@ -10,7 +10,7 @@ Kubernetes の上で常駐させる手順は [lab/sprint8](../lab/sprint8/README
 | `crates/cgroupfs` | `/sys/fs/cgroup` のファイルを読む・書く（Pod 探し、PSI の読み取り、memory.reclaim） |
 | `crates/policy` | 「どの Pod から何MB追い出すか」の計算だけ。ファイルに触らないのでテストしやすい |
 | `crates/memd` | コマンド本体（`meta.rs` は Pod の名前・名前空間・注釈を調べる部分、`report.rs` は段階3の報告） |
-| `crates/report` | 段階3：報告の入れ物（CRD `NodeMemoryReport`）と節約額の計算。純粋な計算だけ |
+| `crates/report` | 段階3：報告の入れ物（CRD `NodeMemoryReport`）と節約額の計算、空き枠と満員の判定（`admit.rs`、ADR-0016）。純粋な計算だけ |
 | `crates/controller` | 段階3：`density-controller`。全ノードの報告を集めて、節約額を出す（読むだけ） |
 
 外部ライブラリは kube-rs（Kubernetes の API）、tokio、serde_json です。
