@@ -68,6 +68,10 @@ fn parse_args(a: &[String]) -> Result<Args, String> {
         max_full_fraction: num("--max-full-fraction")?.unwrap_or(ad.max_full_fraction),
         ..ad
     };
+    // 1 より大きいと上限が効かず、クラスタ全体を満員にできてしまう（安全装置が外れる）ので拒否する
+    if !(0.0..=1.0).contains(&admit.max_full_fraction) {
+        return Err(format!("--max-full-fraction は 0〜1 で指定してください: {}", admit.max_full_fraction));
+    }
     Ok(Args {
         cmd: a.get(1).cloned().unwrap_or_else(|| "help".into()),
         // simulate のファイル名：コマンドの次の、-- で始まらない引数
@@ -321,6 +325,11 @@ mod tests {
         assert_eq!(a.admit.pod_footprint_bytes, Some(256 << 20));
         assert_eq!(a.admit.stale_after_s, 60);
         assert_eq!(a.admit.max_full_fraction, 0.5);
+        // 上限の割合は 0〜1 だけ（1 より大きいと安全装置が外れる）
+        assert!(parse_args(&s(&["x", "run", "--max-full-fraction", "1.5"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--max-full-fraction", "-0.1"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--max-full-fraction", "NaN"])).is_err());
+        assert_eq!(parse_args(&s(&["x", "run", "--max-full-fraction", "1"])).unwrap().admit.max_full_fraction, 1.0);
     }
 
     #[test]
