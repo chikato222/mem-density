@@ -6,10 +6,12 @@
 //!    ファイルにも API にも触らない、純粋な計算だけなので、テストしやすい。
 //!
 //! 3. `admit`：あと何個 Pod が入るか（空き枠）と、満員の判定（段階3 後半、ADR-0016）。
+//! 4. `score`：Scheduler Extender `Prioritize` 用のノード採点（ADR-0017）。
 //!
 //! 試し方（クラスタなしでできる）：`density-controller simulate レポート.json` （agent/README.md）
 
 pub mod admit;
+pub mod score;
 
 use kube::CustomResource;
 use schemars::JsonSchema;

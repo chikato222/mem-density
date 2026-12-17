@@ -1,6 +1,7 @@
-# density-controller：各ノードの memd の報告（NodeMemoryReport）を集めて、節約額と満員判定を出す（段階3、ADR-0015 / ADR-0016）。
+# density-controller：各ノードの memd の報告（NodeMemoryReport）を集めて、節約額・満員判定・Extender Score を出す（段階3、ADR-0015 / 0016 / 0017）。
 # 先に CRD を入れる：kubectl apply -f deploy/crd-nodememoryreport.json
-# memd と同じく、段階3の MVP ではイメージを作らず、ノードに置いた実行ファイルを使う（/opt/memd/density-controller）。
+# memd と同じく、単一ノード実験用ではノードに置いた実行ファイルを使う（/opt/memd/density-controller）。
+# コンテナイメージ版は deploy/image/controller.yaml を参照。
 # 手順は lab/stage3/README.md。既定は dry-run。args に "--apply-taints" を足すと満員ノードへ Taint を付け外しする。
 apiVersion: v1
 kind: ServiceAccount
@@ -63,6 +64,14 @@ spec:
           args: ["run", "--listen", "0.0.0.0:8080", "--node-price-month", "6", "--currency", "EUR"]
           ports:
             - {name: http, containerPort: 8080}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 2
+            periodSeconds: 10
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits: {memory: 64Mi}
