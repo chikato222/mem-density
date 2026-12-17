@@ -1,0 +1,55 @@
+{{- if and .Values.controller.enabled .Values.networkPolicy.enabled -}}
+{{- $hasNs := not (empty .Values.networkPolicy.prometheusNamespaceSelector) -}}
+{{- $hasPod := not (empty .Values.networkPolicy.prometheusPodSelector) -}}
+{{- $hasMon := or $hasNs $hasPod -}}
+{{- $hasCidrs := not (empty .Values.networkPolicy.controlPlaneCidrs) -}}
+{{- $hasExtra := not (empty .Values.networkPolicy.extraIngress) -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mem-density.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+    {{- include "mem-density.controllerSelectorLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mem-density.controllerSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  {{- if or $hasMon $hasCidrs $hasExtra }}
+  ingress:
+    {{- if or $hasMon $hasCidrs }}
+    - from:
+        {{- if $hasMon }}
+        {{- if $hasNs }}
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.prometheusNamespaceSelector | nindent 14 }}
+          {{- if $hasPod }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.prometheusPodSelector | nindent 14 }}
+          {{- end }}
+        {{- else }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.prometheusPodSelector | nindent 14 }}
+        {{- end }}
+        {{- end }}
+        {{- range .Values.networkPolicy.controlPlaneCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.controller.port }}
+    {{- end }}
+    {{- with .Values.networkPolicy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- end }}

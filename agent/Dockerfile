@@ -15,6 +15,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /src/target/release/memd /usr/local/bin/memd
+LABEL org.opencontainers.image.source="https://github.com/chikato222/mem-density" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.description="mem-density node agent (memd)"
 ENTRYPOINT ["/usr/local/bin/memd"]
 
 FROM debian:bookworm-slim AS controller
@@ -24,4 +27,7 @@ RUN apt-get update \
 COPY --from=builder /src/target/release/density-controller /usr/local/bin/density-controller
 USER 65534:65534
 EXPOSE 8080
+LABEL org.opencontainers.image.source="https://github.com/chikato222/mem-density" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.description="mem-density cluster controller and scheduler extender"
 ENTRYPOINT ["/usr/local/bin/density-controller"]

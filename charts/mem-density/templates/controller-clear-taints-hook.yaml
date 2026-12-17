@@ -1,0 +1,111 @@
+{{- $activeTaints := and .Values.controller.enabled .Values.controller.applyTaints -}}
+{{- $deleteActive := and $activeTaints .Values.controller.clearTaintsOnUninstall -}}
+{{- $crName := printf "%s-controller" (include "mem-density.fullname" .) -}}
+{{- $existingCr := dict -}}
+{{- if and (not $activeTaints) .Release.IsUpgrade .Values.controller.clearTaintsOnUninstall -}}
+{{- $existingCr = (lookup "rbac.authorization.k8s.io/v1" "ClusterRole" "" $crName) | default dict -}}
+{{- end -}}
+{{- $prevHadNodesRbac := false -}}
+{{- if and $existingCr (hasKey $existingCr "rules") -}}
+{{- range ($existingCr.rules | default list) -}}
+{{- if and (has "" (.apiGroups | default list)) (has "nodes" (.resources | default list)) -}}
+{{- $prevHadNodesRbac = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $upgradeActive := and (not $activeTaints) (or .Values.controller.clearTaintsOnUpgrade $prevHadNodesRbac) -}}
+{{- if or $deleteActive $upgradeActive -}}
+{{- $hookEvent := ternary "post-delete" "post-upgrade" $deleteActive -}}
+{{- $hookName := printf "%s-clear-taints" (include "mem-density.fullname" .) -}}
+{{- $rbacDeletePolicy := "before-hook-creation,hook-succeeded,hook-failed" -}}
+{{- $jobDeletePolicy := "before-hook-creation,hook-succeeded" -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": {{ $hookEvent }}
+    "helm.sh/hook-weight": "-1"
+    "helm.sh/hook-delete-policy": {{ $rbacDeletePolicy }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $hookName }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": {{ $hookEvent }}
+    "helm.sh/hook-weight": "-1"
+    "helm.sh/hook-delete-policy": {{ $rbacDeletePolicy }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $hookName }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": {{ $hookEvent }}
+    "helm.sh/hook-weight": "-1"
+    "helm.sh/hook-delete-policy": {{ $rbacDeletePolicy }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $hookName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $hookName }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": {{ $hookEvent }}
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": {{ $jobDeletePolicy }}
+spec:
+  activeDeadlineSeconds: 120
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        {{- include "mem-density.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $hookName }}
+      restartPolicy: OnFailure
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: clear-taints
+          image: {{ include "mem-density.controllerImage" . | quote }}
+          imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
+          args:
+            - "clear-taints"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+{{- end }}

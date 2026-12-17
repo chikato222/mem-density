@@ -1,0 +1,36 @@
+# density-controller（ポート 8080）への Ingress を許可元に限定する NetworkPolicy（ADR-0017 トレードオフ対応）。
+# 適用先：deploy/controller.yaml または deploy/image/controller.yaml でデプロイした mem-density 名前空間。
+#
+# 注意：
+# - 既定では monitoring 名前空間（Prometheus 等）からのスクレイプのみを許可しています。
+#   別名前空間で Prometheus を動かしている場合は namespaceSelector / podSelector を環境に合わせて調整してください。
+# - k3s 等の hostNetwork で動く kube-scheduler から Scheduler Extender (/extender/prioritize) を使う場合は、
+#   下の ipBlock 例のコメントを外してコントロールプレーンノードの IP（/32）を追加してください。
+# - 同一ノードの kubelet による livenessProbe / readinessProbe (/healthz) は、通常 CNI 仕様によりローカルノード経由で許可されます。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: density-controller
+  namespace: mem-density
+  labels:
+    app: density-controller
+spec:
+  podSelector:
+    matchLabels:
+      app: density-controller
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+        # - podSelector:
+        #     matchLabels:
+        #       app.kubernetes.io/name: prometheus
+        # # k3s / hostNetwork の kube-scheduler から Extender を叩く場合にコントロールプレーン IP を許可する例：
+        # - ipBlock:
+        #     cidr: 10.0.0.10/32
+      ports:
+        - protocol: TCP
+          port: 8080
