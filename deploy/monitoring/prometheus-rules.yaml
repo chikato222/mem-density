@@ -55,7 +55,7 @@ spec:
             summary: "節約集計から除外（stale / pressured / no-ram）されているノードがあります"
             description: "報告中ノードのうち {{ $value }} 台が節約額の集計対象外です。"
         - alert: MemDensityNoOpenSlots
-          expr: memdensity_slots_open == 0 and count(memdensity_node_slots) > 0
+          expr: memdensity_slots_open == 0 and on() count(memdensity_node_slots) > 0
           for: 2m
           labels:
             severity: critical

@@ -50,6 +50,7 @@ denom = max(候補のうち open かつ !full なノードの最大 slots, --sco
 ## トレードオフ・リスク
 - **報告遅延によるバースト配置**：Taint と同様、レポート周期（既定 30 秒）の間に大量の Pod が同時に来るとスコアが古いまま偏ることがある（必要に応じて `weight` を控えめな `2` 前後から調整する）。
 - **単一ノードでは効果が薄い**：1 ノードのみのテスト環境では比較対象がなくスコア差による振り分けが起きない。実効果の検証には 2 ノード以上のクラスタが必要。
+- **同時接続上限と `/healthz` の関係**：メモリ上限（64Mi）での OOM を防ぐため HTTP サーバーの同時接続を 16 本に制限し、超過時は `503` を返す。低速接続で 16 枠が継続的に占有されると `/healthz`（livenessProbe）にも `503` が返り再起動が起き得るが、無制限接続による OOM 停止より安全側としてこの挙動を採用している（本番環境では 8080 番ポートへの接続元を `kube-scheduler`・kubelet・Prometheus に限定する NetworkPolicy を推奨）。
 
 ## 今後（実クラスタ検証手順）
 1. 2 ノード以上の k3s クラスタ（一方に負荷、もう一方は空き）に `density-controller` と [deploy/scheduler-extender-config.yaml](../../deploy/scheduler-extender-config.yaml) を適用し、`urlPrefix` を `density-controller` Service ClusterIP に合わせる。

@@ -20,6 +20,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const BUSY_WRITE_TIMEOUT: Duration = Duration::from_millis(500);
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
+const MAX_DRAIN_CHUNKS: usize = 16; // 最大 64 KiB で打ち切り、単一スレッド実行環境の飢餓を防ぐ
 
 /// HTTP ハンドラーが必要とするコントローラーの現在状態と整形フック。
 pub trait ControllerView: Send + Sync {
@@ -131,7 +132,11 @@ async fn write_http_response(mut sock: TcpStream, resp: &HttpResp, write_timeout
     // 未読の受信データがカーネルに残ったまま close() すると TCP RST が飛ぶため、
     // 到着済みバイトを捨ててから書き込み + FIN 送信（shutdown）を行う
     let mut drain = [0u8; 4096];
-    while matches!(sock.try_read(&mut drain), Ok(n) if n > 0) {}
+    for _ in 0..MAX_DRAIN_CHUNKS {
+        if !matches!(sock.try_read(&mut drain), Ok(n) if n > 0) {
+            break;
+        }
+    }
     let ok = tokio::time::timeout(write_timeout, async {
         sock.write_all(wire.as_bytes()).await?;
         sock.write_all(resp.body.as_bytes()).await?;
@@ -143,9 +148,10 @@ async fn write_http_response(mut sock: TcpStream, resp: &HttpResp, write_timeout
     if ok {
         // 応答完了直後にクライアント側の FIN 到達（または短い待機）まで受信して RST を抑える
         let _ = tokio::time::timeout(Duration::from_millis(20), async {
-            while let Ok(n) = sock.read(&mut drain).await {
-                if n == 0 {
-                    break;
+            for _ in 0..MAX_DRAIN_CHUNKS {
+                match sock.read(&mut drain).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
                 }
             }
         })
@@ -554,6 +560,14 @@ mod tests {
         assert!(!dash["panels"].as_array().unwrap().is_empty());
 
         let rules_raw = std::fs::read_to_string(root.join("prometheus-rules.yaml")).unwrap();
+        assert!(
+            !rules_raw.contains(" and count("),
+            "count() はラベルを落とすため binary set 演算には on() または by/without を指定してください"
+        );
+        assert!(
+            rules_raw.contains("memdensity_slots_open == 0 and on() count(memdensity_node_slots) > 0"),
+            "MemDensityNoOpenSlots の PromQL に on() 指定がありません"
+        );
         for (file, content) in [("grafana-dashboard.json", dash_raw), ("prometheus-rules.yaml", rules_raw)] {
             let refs = extract_memdensity_identifiers(&content);
             assert!(!refs.is_empty(), "{file} に memdensity_ 指標がありません");

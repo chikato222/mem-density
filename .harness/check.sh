@@ -14,7 +14,8 @@ echo "==> [2/6] cargo test (workspace)"
 echo "==> [3/6] density-controller simulate smoke checks"
 (cd agent && cargo run -q -p density-controller -- simulate ../lab/stage3/sample-reports.json --node-price-month 6 >/dev/null)
 MODEL_OUT="$(cd agent && cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports.json)"
-grep -q "bench-26pods" <<<"$MODEL_OUT" && grep -q "no-slots" <<<"$MODEL_OUT"
+grep -qE '^bench-26pods[[:space:]]+-[[:space:]]+open[[:space:]]+3[[:space:]]+.*3/10' <<<"$MODEL_OUT"
+grep -qE '^bench-29pods[[:space:]]+[^[:space:]]+[[:space:]]+no-slots[[:space:]]+0[[:space:]]+.*0/10' <<<"$MODEL_OUT"
 
 echo "==> [4/6] JSON syntax validation"
 while IFS= read -r jf; do
