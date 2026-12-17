@@ -1,6 +1,6 @@
 # ADR-0016：スケジューラへの反映（第一歩：満員のノードに Pod を送らせない）
 
-- 状態：提案（2026-12-10）。計算と判定（dry-run）を作り、手元の `cargo test` で確かめた。ノードには何も書かない。クラスタ（VM）ではまだ動かしていない
+- 状態：提案（2026-12-10）。計算と判定（dry-run）を作り、手元の `cargo test` と VM 実測（2026-12-17）で確かめた。実測で 1 枠ズレのキャリブレーション課題が判明したため、閾値調整のうえ第二歩（Taint 実装）へ進む
 - 段階：3（後半）
 - 関連：[ADR-0015](0015-cluster-controller.md)（報告と節約額。この ADR は、その「未確定 5」を決める）、[ADR-0011](0011-swap-lending.md)（swap 貸し出し）、[段階2 レポート](../stage2-report.md)
 
@@ -14,7 +14,7 @@ Kubernetes のスケジューラは、Pod をどのノードに置くかを **Po
 |---|---|---|
 | Pod 1 個の request | 96Mi（約 101MB） | [段階2 レポート](../stage2-report.md) |
 | Pod 1 個が実際に使う量 | 約 235MB（request の約 2.4 倍） | [段階2 レポート](../stage2-report.md) |
-| スケジューラが「入る」と考える数 | 約 35 個（allocatable 約 3.7GB ÷ 101MB ≈ 36、から kube-system の Pod の request を引く） | 計算（VM の `kubectl describe node` で未確認） |
+| スケジューラが「入る」と考える数 | **37 個**（`Allocatable 3911540Ki ≈ 3820Mi` から常駐 Pod request 合計 `172Mi` を引き `÷ 96Mi ≈ 37.99`。`kube-system` のみでも 38 個） | 2026-12-17 VM の `kubectl describe node memlab` で実測 |
 | 実際に入った数（memd あり） | **30 個**。31 個目で swap を使い切って不合格 | 段階2 レポート |
 
 つまり、スケジューラは 31 個目以降も平気でこのノードに送る。そのとき memd にできるのは「貸した swap を返してもらう」ことだけで、ノードは詰まる。
@@ -100,8 +100,14 @@ RAM 3.8GB・swap 4GB、Pod 1 個 235MB、システム約 500MB、RAM の残り�
 4. Score（extender）に進むか。進むなら、k3s でのスケジューラの設定方法と、応答時間の上限を決める。
 5. AI sandbox の Pod の大きさがばらばらなときの扱い（Pod の種類ごとに大きさを持つ、など）。
 
-## 確かめたこと（2026-12-10、クラウドの作業環境で。VM は止めたまま）
+## 確かめたこと
+### 1. 手元の環境で（2026-12-10）
 - `cargo test`：全 67 件合格（新しく足した admit 6 件を含む。report は 12 件、controller は 3 件、memd の meminfo のテストを MemAvailable に合わせて変更）。`cargo clippy` の警告 0。
 - `density-controller simulate lab/stage3/bench-model-reports.json`：30 Pod と 31 Pod が満員、空いているノードにあと 10 Pod。
 - `simulate lab/stage3/sample-reports.json`（MemAvailable の無い古い形）：空き枠は「分からない」、PSI full 7.5% の node-c だけ満員（pressure）。
-- クラスタでは未確認（VM は電源オフ）。
+
+### 2. クラウド VM（`memlab`）での実測キャリブレーション（2026-12-17、詳細：[lab/stage3/results-2026-12-17.md](../../lab/stage3/results-2026-12-17.md)）
+- 均一ベンチ（`96Mi`）で N=26→31 をスイープした結果、N=26〜30 は全合格（p99 29.4〜44.1ms）、N=31 で API 不応答・不合格となり、30 Pod 天井を再確認した。
+- **未確定 1（空き枠 `slots` の一致度）**：N=26→30 の定常 `slots` は `5 → 3〜4 → 3 → 2 → 1` となり、**30 Pod 定常時でも `slots = 1`（`raw ≈ 1.77`）が残って `no-slots` にならなかった**（一斉起動の PSI スパイクによる `holding` で偶然 `full=true` を保ったが、緩やかな増設では 31 個目を通す恐れがある）。
+  - 原因：① `nmr.pods` にシステム Pod 7 個が含まれ 1Pod 推定が `~199MB` に希釈されること、② `headroom` が `MemAvailable = 0` まで使える前提のため、カーネルが維持する最低余裕（~150–200MB）分が楽観側に出ること。
+- **未確定 2（閾値調整の検証）**：実測スナップショットに対する `simulate` 感度分析では、`--swap-reserve-pct` を `5` → **`10`** に上げるだけで N=26〜30 の `slots` が `4 → 3 → 2 → 1 → 0` となり、30 Pod で確実に `no-slots`（満員）になることを確認した。第二歩（Taint 実装）の前に既定値・計算式の調整を行う。
