@@ -22,16 +22,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust 1.100.0 + clippy
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100.0"
           components: clippy
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "agent -> target"
 
@@ -55,13 +55,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
 
       - name: Ensure PyYAML is available
-        run: python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+        run: |
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
 
       - name: Lint chart across feature configurations
         run: |
@@ -82,10 +86,10 @@ jobs:
 
       - name: Validate rendered YAML & CRD parity
         run: |
-          TMPDIR="$(mktemp -d)"
-          trap 'rm -rf "$TMPDIR"' EXIT
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
 
-          helm template mem-density charts/mem-density --include-crds > "$TMPDIR/default.yaml"
+          helm template mem-density charts/mem-density --include-crds > "$WORK_DIR/default.yaml"
           helm template mem-density charts/mem-density --include-crds \
             --namespace custom-ns \
             --set controller.applyTaints=true \
@@ -96,9 +100,9 @@ jobs:
             --set networkPolicy.enabled=true \
             --set 'networkPolicy.controlPlaneCidrs[0]=10.0.0.10/32' \
             --set 'networkPolicy.prometheusNamespaceSelector=null' \
-            --set 'networkPolicy.prometheusPodSelector.app=prometheus' > "$TMPDIR/full.yaml"
+            --set 'networkPolicy.prometheusPodSelector.app=prometheus' > "$WORK_DIR/full.yaml"
 
-          python3 - "$TMPDIR/default.yaml" "$TMPDIR/full.yaml" deploy/crd-nodememoryreport.json charts/mem-density/crds/nodememoryreport-crd.yaml <<'PY'
+          python3 - "$WORK_DIR/default.yaml" "$WORK_DIR/full.yaml" deploy/crd-nodememoryreport.json charts/mem-density/crds/nodememoryreport-crd.yaml <<'PY'
           import json
           import sys
           import yaml
@@ -122,13 +126,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
 
       - name: Ensure PyYAML is available
-        run: python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+        run: |
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
 
       - name: Verify standalone deploy/monitoring/prometheus-rules.yaml
         run: USE_DOCKER_PROMTOOL=1 ./deploy/monitoring/check-promrules.sh deploy/monitoring/prometheus-rules.yaml deploy/monitoring/prometheus-rules.test.yaml
@@ -151,13 +159,13 @@ jobs:
           - controller
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Build ${{ matrix.target }} image (no push)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: agent
           file: agent/Dockerfile

@@ -1,4 +1,4 @@
-# mem-density Helm Chart 既定値（既定は安全な dry-run 構成）。
+# mem-density Helm Chart 既定値（既定では controller の Taint 付与は dry-run、memd は安全側の swapReserve=0.2 で回収・貸し出しを行う）。
 
 nameOverride: ""
 fullnameOverride: ""
@@ -21,8 +21,8 @@ memd:
     annotations: {}
   # 余剰 swap 貸し出し（段階2）と NodeMemoryReport 報告（段階3）
   lendSwap: true
-  # 段階3 VM キャリブレーション済み値（0.05 = 5%）。保守的に残したい場合は 0.2（20%）へ上げる
-  swapReserve: 0.05
+  # ADR-0011 の既定どおり安全側の 0.2（20%）。段階3 VM のように実測キャリブレーション済みの高密度ノードでは 0.05〜0.10 を選択可
+  swapReserve: 0.2
   report: true
   reportIntervalSeconds: 30
   intervalSeconds: 5
@@ -46,6 +46,7 @@ memd:
 
 controller:
   enabled: true
+  # applyTaints: true のときは leader election 未実装のため 1 固定（2 以上はテンプレート側で拒否）
   replicas: 1
   image:
     repository: ghcr.io/chikato222/mem-density-controller
@@ -61,6 +62,9 @@ controller:
   applyTaints: false
   # applyTaints: true のリリースを helm uninstall した際、post-delete hook で全ノードから Taint を外す
   clearTaintsOnUninstall: true
+  # GitOps（ArgoCD / Flux 等）で Helm lookup が動かない環境にて applyTaints: true -> false へ切り替える際、
+  # 一時的に true を指定すると post-upgrade hook で残存 Taint を自動解除できる（通常の helm upgrade では lookup で自動検知）
+  clearTaintsOnUpgrade: false
   port: 8080
   intervalSeconds: 30
   staleAfterSeconds: 120

@@ -1,5 +1,7 @@
 {{- if and .Values.controller.enabled .Values.networkPolicy.enabled -}}
-{{- $hasMon := or (not (empty .Values.networkPolicy.prometheusNamespaceSelector)) (not (empty .Values.networkPolicy.prometheusPodSelector)) -}}
+{{- $hasNs := not (empty .Values.networkPolicy.prometheusNamespaceSelector) -}}
+{{- $hasPod := not (empty .Values.networkPolicy.prometheusPodSelector) -}}
+{{- $hasMon := or $hasNs $hasPod -}}
 {{- $hasCidrs := not (empty .Values.networkPolicy.controlPlaneCidrs) -}}
 {{- $hasExtra := not (empty .Values.networkPolicy.extraIngress) -}}
 apiVersion: networking.k8s.io/v1
@@ -21,16 +23,20 @@ spec:
     {{- if or $hasMon $hasCidrs }}
     - from:
         {{- if $hasMon }}
-        - {{- if not (empty .Values.networkPolicy.prometheusNamespaceSelector) }}
-          namespaceSelector:
+        {{- if $hasNs }}
+        - namespaceSelector:
             matchLabels:
               {{- toYaml .Values.networkPolicy.prometheusNamespaceSelector | nindent 14 }}
-          {{- end }}
-          {{- if not (empty .Values.networkPolicy.prometheusPodSelector) }}
+          {{- if $hasPod }}
           podSelector:
             matchLabels:
               {{- toYaml .Values.networkPolicy.prometheusPodSelector | nindent 14 }}
           {{- end }}
+        {{- else }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.prometheusPodSelector | nindent 14 }}
+        {{- end }}
         {{- end }}
         {{- range .Values.networkPolicy.controlPlaneCidrs }}
         - ipBlock:

@@ -6,23 +6,26 @@ mem-density {{ .Chart.AppVersion }} が名前空間 {{ .Release.Namespace }} に
    ブラウザで http://localhost:{{ .Values.controller.port }}/ を開くか、以下で JSON を確認できます：
    curl -s http://localhost:{{ .Values.controller.port }}/summary | jq
 
-2. 現在の制御モード：
+2. controller の Taint 制御モード（Node Taint の付与）：
 {{- if .Values.controller.applyTaints }}
    - ACTIVE（--apply-taints 有効）：満員ノードへ mem-density.io/memory-full:NoSchedule を付与中
 {{- if .Values.controller.clearTaintsOnUninstall }}
-   - helm uninstall 時に post-delete hook（{{ include "mem-density.fullname" . }}-clear-taints）が満員 Taint を自動解除します
+   - helm uninstall 時は post-delete hook、applyTaints=false への upgrade 時は post-upgrade hook（{{ include "mem-density.fullname" . }}-clear-taints）が満員 Taint を自動解除します
+   - GitOps 環境で無効化する場合は --set controller.clearTaintsOnUpgrade=true を併用するか、事前に kubectl taint nodes --all mem-density.io/memory-full:NoSchedule- を実行してください
 {{- else }}
-   - アンインストール時は手動で density-controller clear-taints を実行してください
+   - アンインストール・無効化時は手動で kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-（または density-controller clear-taints）を実行してください
 {{- end }}
 {{- else }}
-   - DRY-RUN（既定・推奨の初期確認モード）：ノードへの Taint 付与や RBAC nodes 権限は無効です
+   - DRY-RUN（既定）：controller はノードへの Taint 付与や RBAC nodes 権限を使いません（観測・判定のみ）
    - 実運用で満員ノードへの新規配置抑止を有効にする場合は --set controller.applyTaints=true で upgrade してください
 {{- end }}
 {{- end }}
 
 {{- if .Values.memd.enabled }}
-3. ノードごとの観測レポート（NodeMemoryReport）の確認：
-   kubectl get nmr
+3. ノードエージェント（memd）の動作状態と観測レポート：
+   - memd は DaemonSet として全ノードで稼働し、memory.reclaim{{- if .Values.memd.lendSwap }} および --lend-swap（swapReserve={{ .Values.memd.swapReserve }}）{{- end }} を実行します（dry-run ではありません）。
+   - 終了時は貸出中だった memory.swap.max を元の値へ自動復元します。停止する場合は helm uninstall（または --set memd.lendSwap=false）を実行してください。
+   - レポート確認：kubectl get nmr
 {{- end }}
 
 {{- if not .Values.vap.enabled }}

@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.1.0-rc.1)"
+        description: "Prerelease version without leading v (e.g. 0.1.0-rc.1) for manual dispatch"
         required: true
         type: string
       push_artifacts:
-        description: "Actually push OCI images and Helm chart to GHCR (false = dry-run build)"
+        description: "Push OCI prerelease artifacts from main (false = dry-run build)"
         required: false
         default: false
         type: boolean
@@ -26,35 +26,50 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust 1.100.0 + clippy
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100.0"
           components: clippy
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "agent -> target"
 
-      - name: Install shellcheck & PyYAML
+      - name: Install shellcheck & python3-yaml
         run: |
-          if ! command -v shellcheck >/dev/null 2>&1; then
+          NEED=()
+          command -v shellcheck >/dev/null 2>&1 || NEED+=(shellcheck)
+          python3 -c "import yaml" >/dev/null 2>&1 || NEED+=(python3-yaml)
+          if (( ${#NEED[@]} > 0 )); then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends shellcheck
+            sudo apt-get install -y --no-install-recommends "${NEED[@]}"
           fi
-          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
 
-      - name: Run harness, Helm lint & promtool verification
+      - name: Run harness, CRD parity, Helm lint & promtool verification
         run: |
           ./.harness/check.sh
           helm lint charts/mem-density
-          USE_DOCKER_PROMTOOL=1 ./deploy/monitoring/check-promrules.sh
+          python3 - <<'PY'
+          import json
+          import yaml
+          with open("deploy/crd-nodememoryreport.json", "r", encoding="utf-8") as jf:
+              json_crd = json.load(jf)
+          with open("charts/mem-density/crds/nodememoryreport-crd.yaml", "r", encoding="utf-8") as yf:
+              yaml_crd = yaml.safe_load(yf)
+          assert json_crd == yaml_crd, "Helm CRD and deploy/crd-nodememoryreport.json diverged!"
+          PY
+          USE_DOCKER_PROMTOOL=1 ./deploy/monitoring/check-promrules.sh deploy/monitoring/prometheus-rules.yaml deploy/monitoring/prometheus-rules.test.yaml
+          helm template mem-density charts/mem-density \
+            --set monitoring.prometheusRule.enabled=true \
+            -s templates/prometheusrule.yaml > /tmp/helm-promrule.yaml
+          USE_DOCKER_PROMTOOL=1 ./deploy/monitoring/check-promrules.sh /tmp/helm-promrule.yaml deploy/monitoring/prometheus-rules.test.yaml
 
   publish-images:
     name: Multi-Arch Images (${{ matrix.target }})
@@ -71,9 +86,9 @@ jobs:
           - controller
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Compute validated version & OCI tags
+      - name: Compute validated version & release guards
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -94,11 +109,21 @@ jobs:
             echo "ERROR: Invalid semver version '$RAW_VERSION'" >&2
             exit 1
           fi
-          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
           SHOULD_PUSH="false"
-          if [[ "$REF" == refs/tags/v* ]] || [[ "$INPUT_PUSH" == "true" ]]; then
+          if [[ "$REF" == refs/tags/v* ]]; then
+            SHOULD_PUSH="true"
+          elif [[ "$INPUT_PUSH" == "true" ]]; then
+            if [[ "$REF" != "refs/heads/main" ]]; then
+              echo "ERROR: Manual push_artifacts=true is restricted to refs/heads/main (got '$REF')." >&2
+              exit 1
+            fi
+            if [[ "$RAW_VERSION" != *-* ]]; then
+              echo "ERROR: Manual workflow_dispatch push only allows prerelease versions (e.g. ${RAW_VERSION}-rc.1). Push a v* git tag for stable releases." >&2
+              exit 1
+            fi
             SHOULD_PUSH="true"
           fi
+          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
           IMAGE="ghcr.io/${OWNER_LOWER}/mem-density-${TARGET}"
           TAGS="${IMAGE}:${RAW_VERSION}"
           if [[ "$REF" == refs/tags/v* ]] && [[ "$RAW_VERSION" != *-* ]]; then
@@ -108,25 +133,37 @@ jobs:
             echo "version=${RAW_VERSION}"
             echo "owner_lower=${OWNER_LOWER}"
             echo "should_push=${SHOULD_PUSH}"
+            echo "image=${IMAGE}"
             echo "tags=${TAGS}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GHCR
         if: steps.meta.outputs.should_push == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Refuse overwriting existing image tag
+        if: steps.meta.outputs.should_push == 'true'
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then
+            echo "ERROR: Image tag ${IMAGE}:${VERSION} already exists. Refusing to overwrite." >&2
+            exit 1
+          fi
+
       - name: Build and push ${{ matrix.target }} (linux/amd64, linux/arm64)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: agent
           file: agent/Dockerfile
@@ -142,17 +179,17 @@ jobs:
     needs:
       - verify
       - publish-images
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.push_artifacts == true }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (inputs.push_artifacts == true && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
 
       - name: Package & push Helm chart to GHCR OCI
         env:
@@ -169,25 +206,38 @@ jobs:
             VERSION="${REF_NAME#v}"
           else
             VERSION="${INPUT_VERSION#v}"
+            if [[ "$REF" != "refs/heads/main" ]]; then
+              echo "ERROR: Manual push is restricted to refs/heads/main (got '$REF')." >&2
+              exit 1
+            fi
+            if [[ "$VERSION" != *-* ]]; then
+              echo "ERROR: Manual workflow_dispatch push only allows prerelease versions (e.g. ${VERSION}-rc.1)." >&2
+              exit 1
+            fi
           fi
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "ERROR: Invalid semver version '$VERSION'" >&2
             exit 1
           fi
           OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          CHART_OCI="oci://ghcr.io/${OWNER_LOWER}/charts"
+
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          if helm show chart "${CHART_OCI}/mem-density" --version "$VERSION" >/dev/null 2>&1; then
+            echo "ERROR: Helm chart ${CHART_OCI}/mem-density:${VERSION} already exists. Refusing to overwrite." >&2
+            exit 1
+          fi
 
           mkdir -p dist
           helm package charts/mem-density --version "$VERSION" --app-version "$VERSION" -d dist
           CHART_TGZ="dist/mem-density-${VERSION}.tgz"
-
-          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          helm push "$CHART_TGZ" "oci://ghcr.io/${OWNER_LOWER}/charts"
+          helm push "$CHART_TGZ" "$CHART_OCI"
 
           if [[ "$REF" == refs/tags/v* ]]; then
             TAG="$REF_NAME"
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" "$CHART_TGZ" --clobber
-            else
-              gh release create "$TAG" "$CHART_TGZ" --generate-notes --title "$TAG"
+              echo "ERROR: GitHub Release '$TAG' already exists. Refusing to overwrite." >&2
+              exit 1
             fi
+            gh release create "$TAG" "$CHART_TGZ" --generate-notes --title "$TAG"
           fi

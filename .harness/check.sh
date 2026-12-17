@@ -46,6 +46,16 @@ if command -v helm >/dev/null 2>&1; then
     echo "ERROR: Default dry-run Helm render must not include nodes RBAC, clear-taints hook, or VAP." >&2
     exit 1
   fi
+  grep -qE '"--swap-reserve"[[:space:]]*$' <<<"$HELM_DEFAULT" && grep -q '"0.2"' <<<"$HELM_DEFAULT"
+
+  if helm template mem-density charts/mem-density --set controller.applyTaints=true --set controller.replicas=2 >/dev/null 2>&1; then
+    echo "ERROR: controller.applyTaints=true with replicas=2 must fail template validation." >&2
+    exit 1
+  fi
+
+  HELM_UPGRADE_HOOK="$(helm template mem-density charts/mem-density --set controller.applyTaints=false --set controller.clearTaintsOnUpgrade=true -s templates/controller-clear-taints-hook.yaml)"
+  grep -q '"helm.sh/hook": post-upgrade' <<<"$HELM_UPGRADE_HOOK"
+  grep -q '"helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed' <<<"$HELM_UPGRADE_HOOK"
 
   HELM_FULL="$(helm template mem-density charts/mem-density --include-crds \
     --namespace custom-ns \
@@ -59,6 +69,7 @@ if command -v helm >/dev/null 2>&1; then
   grep -q 'nodememoryreports\.mem-density\.io' <<<"$HELM_FULL"
   grep -q '"--apply-taints"' <<<"$HELM_FULL"
   grep -q '"helm.sh/hook": post-delete' <<<"$HELM_FULL"
+  grep -q '"helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed' <<<"$HELM_FULL"
   grep -q 'system:serviceaccount:custom-ns:' <<<"$HELM_FULL"
   grep -q 'memdensity_slots_open == 0 and on() count(memdensity_node_slots) > 0' <<<"$HELM_FULL"
   grep -q 'kind: NetworkPolicy' <<<"$HELM_FULL"

@@ -22,9 +22,10 @@ Kubernetes ノードのメモリ密度を高め、同じハードウェア上で
 
 ## クイックスタート（Helm で 5 分導入）
 
-### 1. 安全な既定（dry-run モード）でインストール
+### 1. まずは Taint なし（controller dry-run）で導入する
 
-既定設定は **ノードへの Taint 書き込みを行わない dry-run モード** で起動し、swap 貸し出しと節約額・空き枠の計測のみを行います。
+既定インストールでは **`density-controller` によるノード Taint 付与のみ無効（dry-run）** となり、節約額と空き枠・満員判定の観測だけを動かします。  
+なお、**`memd`（DaemonSet）自体は既定で全ノードの `memory.reclaim` と `--lend-swap`（ADR-0011 準拠の安全側 `swapReserve=0.2`＝20% 予備）を実際に実行** します。
 
 ```bash
 # 公開 OCI チャートからインストール（リリース後）
@@ -41,7 +42,9 @@ helm install mem-density ./charts/mem-density \
   --set controller.currency=EUR
 ```
 
-> 非公開（Private）の GHCR からイメージを取得する場合は、`imagePullSecret` を作成して `--set 'global.imagePullSecrets[0].name=ghcr-pull-secret'` を指定してください。
+- 段階 3 VM と同等の高密度設定（5% 予備）を試す場合は `--set memd.swapReserve=0.05` を指定してください（まず実測で余裕を確認してから下げることを推奨します）。
+- swap 貸し出しを行わず回収のみにしたい場合は `--set memd.lendSwap=false` を指定してください。
+- 非公開（Private）の GHCR からイメージを取得する場合は、`imagePullSecret` を作成して `--set 'global.imagePullSecrets[0].name=ghcr-pull-secret'` を指定してください。
 
 ### 2. 節約額・空き枠・レポートを確認
 
@@ -58,10 +61,12 @@ curl -s http://localhost:8080/summary
 
 ### 3. 本番・制御オプションの有効化
 
-dry-run の空き枠判定がクラスタの実態と合っていることを確認したら、必要に応じて Taint 制御やセキュリティ・監視機能を有効化します。
+controller の dry-run 判定（空き枠・満員表示）がクラスタの実態と合っていることを確認したら、必要に応じて Taint 制御やセキュリティ・監視機能を有効化します（インストール元に合わせて OCI チャートまたは `./charts/mem-density` を指定してください）。
 
 ```bash
-helm upgrade mem-density ./charts/mem-density \
+# 公開 OCI チャートで導入した場合の例（ローカルチャートの場合は第2引数を ./charts/mem-density に変更）
+helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density \
+  --version 0.1.0 \
   --namespace mem-density \
   --reuse-values \
   --set controller.applyTaints=true \
@@ -71,9 +76,11 @@ helm upgrade mem-density ./charts/mem-density \
   --set networkPolicy.enabled=true
 ```
 
-- `controller.applyTaints=true`：満員ノードへの `mem-density.io/memory-full:NoSchedule` Taint 付与・解除および `nodes` RBAC を有効化。
+- `controller.applyTaints=true`：満員ノードへの `mem-density.io/memory-full:NoSchedule` Taint 付与・解除および `nodes` RBAC を有効化（leader election 未実装のため `controller.replicas` は `1` 固定）。
+  - Taint 付与を後からオフへ戻す（`helm upgrade --set controller.applyTaints=false`）と、`post-upgrade` フックが残存 Taint を自動解除します。GitOps（ArgoCD / Flux 等で Helm `lookup` が無効）の場合は `--set controller.clearTaintsOnUpgrade=true` を一時指定するか、手動で `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-` を実行してください。
 - `vap.enabled=true`：Kubernetes v1.32+ の SA トークン `node-name` クレームを用い、`memd` が自ノード以外の `NodeMemoryReport` を更新できないよう強制（v1.32 未満では有効にしないでください）。
 - `networkPolicy.enabled=true`：ポート `8080` への Ingress を許可元（Prometheus 名前空間等、k3s の場合は `networkPolicy.controlPlaneCidrs`）に制限。
+- **CRD に関する注意**：Helm の仕様上 `charts/mem-density/crds/` は `helm upgrade` で自動更新されません。CRD が更新された版へ上げる際は事前に `kubectl apply -f deploy/crd-nodememoryreport.json` を実行してください。
 - **Scheduler Extender 連携（任意）**：[deploy/scheduler-extender-config.yaml](deploy/scheduler-extender-config.yaml) と [ADR-0017](docs/adr/0017-scheduler-extender-score.md) を参照し、Service ClusterIP を指定してください。
 - **監視アセット単体**：Prometheus Operator 向けに [grafana-dashboard.json](deploy/monitoring/grafana-dashboard.json) と [prometheus-rules.yaml](deploy/monitoring/prometheus-rules.yaml) を同梱しています。
 
@@ -83,7 +90,7 @@ helm upgrade mem-density ./charts/mem-density \
 helm uninstall mem-density --namespace mem-density
 ```
 
-- `controller.applyTaints=true`（かつ既定の `controller.clearTaintsOnUninstall=true`）で導入していた場合、`post-delete` フック Job が全ノードの `mem-density.io/memory-full` Taint を自動解除してから終了します。
+- `controller.applyTaints=true`（かつ既定の `controller.clearTaintsOnUninstall=true`）で導入していた場合、`post-delete` フック Job がコントローラー停止後に全ノードの `mem-density.io/memory-full` Taint を自動解除してから終了します。
 - 各ノードの `memd` は終了シグナルを受けると貸出中だった `memory.swap.max` を元の値（`LimitedSwap` 値）へ自動復元します。
 - CRD（`nodememoryreports.mem-density.io`）は安全のため `helm uninstall` では削除されません。不要になった場合は手動で `kubectl delete crd nodememoryreports.mem-density.io` を実行してください。
 
@@ -91,9 +98,9 @@ helm uninstall mem-density --namespace mem-density
 
 ## 安全設計の原則
 
-- **既定 dry-run と段階的導入**：Taint 制御と RBAC `nodes` 権限は `--set controller.applyTaints=true` を明示しない限り無効です。
+- **段階的導入（controller dry-run 既定＋保守的 swapReserve）**：Taint 制御と RBAC `nodes` 権限は `--set controller.applyTaints=true` を明示しない限り無効です。`memd` の swap 貸し出し予備も ADR-0011 既定の安全側 `0.2`（20%）で開始し、停止時は全コンテナの上限を元へ戻します。
 - **フェイルセーフと自動復旧**：`memd` 停止時や報告が 120 秒以上途絶えたノードは `stale` 扱いとなり Taint が外れ、通常の Kubernetes 挙動へ戻ります。Scheduler Extender も `ignorable: true`・2 秒タイムアウトでスケジュール停止を防ぎます。
-- **最小権限とコンテナ隔離**：`density-controller` は非 root（UID `65534`）・読み取り専用ルート FS・Capability 全削除・同時接続上限付きで動作します。
+- **最小権限とコンテナ隔離**：`density-controller` は非 root（UID `65534`）・読み取り専用ルート FS・Capability 全削除・同時接続上限付きで動作し、フック用一時 RBAC も成功・失敗を問わず削除されます。
 
 ## ロードマップ
 
@@ -108,7 +115,7 @@ helm uninstall mem-density --namespace mem-density
 - `charts/mem-density/` … 本番導入用 Helm Chart（[values.yaml](charts/mem-density/values.yaml)）
 - `agent/` … Rust ワークスペース（`memd`・`density-controller`・`cgroupfs`・`policy`・`report`、マルチステージ [Dockerfile](agent/Dockerfile)）
 - `deploy/` … 生 YAML / CRD / VAP / NetworkPolicy / Extender 設定 / Grafana・Prometheus 定義
-- `docs/` … 完了レポートおよび設計判断の記録（ADR 0001〜0017）
+- `docs/` … [実装計画 (PLAN)](docs/PLAN.md)・完了レポート・設計判断の記録（ADR 0001〜0017）
 - `lab/` … クラウド VM 構築（`lab/cloud/`）と各スプリントの実験手順・実測結果
 - `.harness/check.sh` … clippy・単体テスト・simulate・Helm・秘密情報スキャンを一括検証するローカルハーネス
 

@@ -1,4 +1,7 @@
 {{- if .Values.controller.enabled -}}
+{{- if and .Values.controller.applyTaints (gt (int .Values.controller.replicas) 1) -}}
+{{- fail "controller.replicas must be <= 1 when controller.applyTaints is true (leader election is not implemented)" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

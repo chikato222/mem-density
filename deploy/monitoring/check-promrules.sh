@@ -19,12 +19,12 @@ if [[ ! -f "$TEST_FILE" ]]; then
   exit 1
 fi
 
-TMPDIR="$(mktemp -d)"
-trap 'rm -rf "$TMPDIR"' EXIT
-chmod 755 "$TMPDIR"
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+chmod 755 "$WORK_DIR"
 
-EXTRACTED_RULES="$TMPDIR/rules.yaml"
-COPIED_TEST="$TMPDIR/prometheus-rules.test.yaml"
+EXTRACTED_RULES="$WORK_DIR/rules.yaml"
+COPIED_TEST="$WORK_DIR/prometheus-rules.test.yaml"
 cp "$TEST_FILE" "$COPIED_TEST"
 chmod 644 "$COPIED_TEST"
 
@@ -56,7 +56,7 @@ PY
 
 extract_with_yq() {
   local rule_count
-  rule_count="$(yq eval '[.] | map(select(.kind == "PrometheusRule")) | length' "$RULES_CRD_FILE")"
+  rule_count="$(yq eval-all 'select(.kind == "PrometheusRule") | .kind' "$RULES_CRD_FILE" | grep -c '^PrometheusRule$' || true)"
   if [[ "$rule_count" == "0" ]]; then
     echo "ERROR: No kind: PrometheusRule documents found in $RULES_CRD_FILE" >&2
     exit 1
@@ -79,8 +79,8 @@ if [[ "${USE_DOCKER_PROMTOOL:-0}" == "1" ]]; then
     echo "ERROR: USE_DOCKER_PROMTOOL=1 is set, but docker was not found." >&2
     exit 1
   fi
-  docker run --rm -v "$TMPDIR:/work:ro" --entrypoint promtool "$PROMETHEUS_IMAGE" check rules /work/rules.yaml
-  docker run --rm -v "$TMPDIR:/work:ro" --entrypoint promtool "$PROMETHEUS_IMAGE" test rules /work/prometheus-rules.test.yaml
+  docker run --rm -v "$WORK_DIR:/work:ro" --entrypoint promtool "$PROMETHEUS_IMAGE" check rules /work/rules.yaml
+  docker run --rm -v "$WORK_DIR:/work:ro" --entrypoint promtool "$PROMETHEUS_IMAGE" test rules /work/prometheus-rules.test.yaml
 elif command -v promtool >/dev/null 2>&1; then
   promtool check rules "$EXTRACTED_RULES"
   promtool test rules "$COPIED_TEST"
