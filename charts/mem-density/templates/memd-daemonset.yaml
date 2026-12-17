@@ -1,0 +1,97 @@
+{{- if .Values.memd.enabled -}}
+{{- $excludeList := concat (list .Release.Namespace) (.Values.memd.excludeNamespaces | default list) | uniq -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "mem-density.fullname" . }}-memd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+    {{- include "mem-density.memdSelectorLabels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "mem-density.memdSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mem-density.labels" . | nindent 8 }}
+        {{- include "mem-density.memdSelectorLabels" . | nindent 8 }}
+        {{- with .Values.memd.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.memd.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "mem-density.memdServiceAccountName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.memd.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.memd.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.memd.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: memd
+          image: {{ include "mem-density.memdImage" . | quote }}
+          imagePullPolicy: {{ .Values.memd.image.pullPolicy }}
+          args:
+            - "run"
+            - "--root"
+            - "/host/cgroup"
+            - "--interval"
+            - {{ .Values.memd.intervalSeconds | quote }}
+            - "--exclude-ns"
+            - {{ join "," $excludeList | quote }}
+          {{- if .Values.memd.lendSwap }}
+            - "--lend-swap"
+            - "--swap-reserve"
+            - {{ .Values.memd.swapReserve | quote }}
+          {{- end }}
+          {{- if .Values.memd.report }}
+            - "--report"
+            - "--report-interval"
+            - {{ .Values.memd.reportIntervalSeconds | quote }}
+          {{- end }}
+          {{- range .Values.memd.extraArgs }}
+            - {{ . | quote }}
+          {{- end }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            # /host/cgroup の memory.reclaim / memory.swap.max 書き込みに必要
+            privileged: true
+            readOnlyRootFilesystem: true
+          {{- with .Values.memd.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: cgroup
+              mountPath: /host/cgroup
+            - name: state
+              mountPath: /run/mem-density
+      volumes:
+        - name: cgroup
+          hostPath:
+            path: {{ .Values.memd.cgroupHostPath | quote }}
+            type: Directory
+        - name: state
+          hostPath:
+            path: {{ .Values.memd.stateHostPath | quote }}
+            type: DirectoryOrCreate
+{{- end }}

@@ -1,0 +1,49 @@
+{{- if and .Values.controller.enabled .Values.monitoring.prometheusRule.enabled -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "mem-density.fullname" . }}-alerts
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+    {{- include "mem-density.controllerSelectorLabels" . | nindent 4 }}
+    {{- with .Values.monitoring.prometheusRule.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: mem-density.rules
+      rules:
+        - alert: MemDensityClusterCapacityCapped
+          expr: memdensity_nodes_full_capped > 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "mem-density の満員ノード数が max_full_fraction 上限に達しました"
+            description: "満員 Taint を見送っているノードがあります（{{ "{{ $value }}" }} 台）。クラスタへのノード追加を検討してください。"
+        - alert: MemDensityTaintSyncErrors
+          expr: memdensity_taint_sync_errors > 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "density-controller の Node Taint 同期でエラーが発生しています"
+            description: "直近の同期ティックで {{ "{{ $value }}" }} 件の Taint 更新失敗が発生しました。RBAC や API 接続を確認してください。"
+        - alert: MemDensityNodesUncounted
+          expr: (memdensity_nodes_reporting - memdensity_nodes_counted) > 0
+          for: 5m
+          labels:
+            severity: info
+          annotations:
+            summary: "節約集計から除外（stale / pressured / no-ram）されているノードがあります"
+            description: "報告中ノードのうち {{ "{{ $value }}" }} 台が節約額の集計対象外です。"
+        - alert: MemDensityNoOpenSlots
+          expr: memdensity_slots_open == 0 and on() count(memdensity_node_slots) > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "クラスタ全体の空き枠（slots_open）が 0 になりました"
+            description: "報告中の全ノードに新規 sandbox Pod を置く余裕がありません。"
+{{- end }}

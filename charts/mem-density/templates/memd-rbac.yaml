@@ -1,0 +1,48 @@
+{{- if .Values.memd.enabled -}}
+{{- if .Values.memd.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "mem-density.memdServiceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+    {{- include "mem-density.memdSelectorLabels" . | nindent 4 }}
+  {{- with .Values.memd.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "mem-density.fullname" . }}-memd
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+    {{- include "mem-density.memdSelectorLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # 自ノード以外の NodeMemoryReport 書き換えを防ぐため、vap.enabled=true（Kubernetes v1.32+）の併用を推奨
+  - apiGroups: ["mem-density.io"]
+    resources: ["nodememoryreports"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "mem-density.fullname" . }}-memd
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+    {{- include "mem-density.memdSelectorLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "mem-density.fullname" . }}-memd
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "mem-density.memdServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -1,0 +1,45 @@
+{{- if and .Values.memd.enabled .Values.vap.enabled -}}
+{{- $policyName := printf "%s-nmr-self-node-only" (include "mem-density.fullname" .) -}}
+{{- $memdSa := include "mem-density.memdServiceAccountName" . -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $policyName }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["mem-density.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["nodememoryreports"]
+        scope: "Cluster"
+  matchConditions:
+    - name: is-memd-serviceaccount
+      expression: {{ printf "request.userInfo.username == 'system:serviceaccount:%s:%s'" .Release.Namespace $memdSa | quote }}
+  validations:
+    - expression: >-
+        'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+        size(request.userInfo.extra['authentication.kubernetes.io/node-name']) == 1 &&
+        request.userInfo.extra['authentication.kubernetes.io/node-name'][0] == object.metadata.name &&
+        request.userInfo.extra['authentication.kubernetes.io/node-name'][0] == object.spec.nodeName
+      messageExpression: >-
+        'memd は自ノード名と一致する NodeMemoryReport のみ更新できます (token node=' +
+        (('authentication.kubernetes.io/node-name' in request.userInfo.extra && size(request.userInfo.extra['authentication.kubernetes.io/node-name']) == 1)
+          ? string(request.userInfo.extra['authentication.kubernetes.io/node-name'][0])
+          : 'missing') +
+        ', metadata.name=' + object.metadata.name +
+        ', spec.nodeName=' + object.spec.nodeName + ')'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $policyName }}
+  labels:
+    {{- include "mem-density.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $policyName }}
+  validationActions: ["Deny"]
+{{- end }}

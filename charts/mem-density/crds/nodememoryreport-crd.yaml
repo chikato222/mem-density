@@ -1,0 +1,118 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: nodememoryreports.mem-density.io
+spec:
+  group: mem-density.io
+  names:
+    kind: NodeMemoryReport
+    plural: nodememoryreports
+    shortNames:
+      - nmr
+    singular: nodememoryreport
+  scope: Cluster
+  versions:
+    - additionalPrinterColumns:
+        - description: "貸した swap のうち使われている量（バイト）"
+          jsonPath: .spec.swapLentUsedBytes
+          name: LentUsedBytes
+          type: integer
+        - jsonPath: .spec.nodePsiFull
+          name: PSIFull
+          type: number
+        - jsonPath: .spec.pods
+          name: Pods
+          type: integer
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: "Auto-generated derived type for NodeMemoryReportSpec via `CustomResource`"
+          properties:
+            spec:
+              description: |
+                memd が書く、1 ノード分の状態。
+
+                値は「memd がそのとき見たもの」で、命令ではない。だから `status` ではなく `spec` に置く
+                （書き手は memd だけ。Node Feature Discovery の NodeFeature と同じやり方）。
+              properties:
+                lendSwap:
+                  description: "swap 貸し出し（--lend-swap）が動いているか"
+                  type: boolean
+                memAvailableBytes:
+                  description: |
+                    ノードの MemAvailable（/proc/meminfo、バイト）。空き枠の計算に使う（ADR-0016）。
+                    古い memd は送らないので、無くても読めるようにしておく（無ければ空き枠は「分からない」）
+                  format: uint64
+                  minimum: 0.0
+                  nullable: true
+                  type: integer
+                memTotalBytes:
+                  description: "ノードの RAM（/proc/meminfo の MemTotal、バイト）"
+                  format: uint64
+                  minimum: 0.0
+                  type: integer
+                memdVersion:
+                  description: "memd の版"
+                  type: string
+                nodeName:
+                  description: "報告したノードの名前（リソース名と同じ）"
+                  type: string
+                nodePsiFull:
+                  format: double
+                  type: number
+                nodePsiSome:
+                  description: "ノード全体のメモリの PSI（avg10、%）"
+                  format: double
+                  type: number
+                observedAt:
+                  description: "報告した時刻（UNIX 秒）。古い報告は節約額に数えない"
+                  format: uint64
+                  minimum: 0.0
+                  type: integer
+                pods:
+                  description: "memd が見ている Pod の数"
+                  format: uint32
+                  minimum: 0.0
+                  type: integer
+                swapFreeBytes:
+                  format: uint64
+                  minimum: 0.0
+                  type: integer
+                swapLentBytes:
+                  description: "貸している合計：上限 − もとの値（LimitedSwap が決めた値）の合計（バイト）"
+                  format: uint64
+                  minimum: 0.0
+                  type: integer
+                swapLentUsedBytes:
+                  description: |
+                    貸した分のうち、実際に使われている量（バイト）。
+                    コンテナごとに「swap 使用量 − もとの上限」の正の部分を足したもの。
+                    LimitedSwap だけなら RAM に置くしかなかった（か、OOM になった）メモリ ＝ 節約額の元になる量
+                  format: uint64
+                  minimum: 0.0
+                  type: integer
+                swapTotalBytes:
+                  description: "ノードの swap 全体と空き（バイト）"
+                  format: uint64
+                  minimum: 0.0
+                  type: integer
+              required:
+                - lendSwap
+                - memTotalBytes
+                - memdVersion
+                - nodeName
+                - nodePsiFull
+                - nodePsiSome
+                - observedAt
+                - pods
+                - swapFreeBytes
+                - swapLentBytes
+                - swapLentUsedBytes
+                - swapTotalBytes
+              type: object
+          required:
+            - spec
+          title: NodeMemoryReport
+          type: object
+      served: true
+      storage: true

@@ -1,0 +1,31 @@
+mem-density {{ .Chart.AppVersion }} が名前空間 {{ .Release.Namespace }} にインストールされました。
+
+{{- if .Values.controller.enabled }}
+1. ダッシュボード（節約額・空き枠・Extender スコア）の確認：
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "mem-density.fullname" . }}-controller {{ .Values.controller.port }}:{{ .Values.controller.service.port }}
+   ブラウザで http://localhost:{{ .Values.controller.port }}/ を開くか、以下で JSON を確認できます：
+   curl -s http://localhost:{{ .Values.controller.port }}/summary | jq
+
+2. 現在の制御モード：
+{{- if .Values.controller.applyTaints }}
+   - ACTIVE（--apply-taints 有効）：満員ノードへ mem-density.io/memory-full:NoSchedule を付与中
+{{- if .Values.controller.clearTaintsOnUninstall }}
+   - helm uninstall 時に post-delete hook（{{ include "mem-density.fullname" . }}-clear-taints）が満員 Taint を自動解除します
+{{- else }}
+   - アンインストール時は手動で density-controller clear-taints を実行してください
+{{- end }}
+{{- else }}
+   - DRY-RUN（既定・推奨の初期確認モード）：ノードへの Taint 付与や RBAC nodes 権限は無効です
+   - 実運用で満員ノードへの新規配置抑止を有効にする場合は --set controller.applyTaints=true で upgrade してください
+{{- end }}
+{{- end }}
+
+{{- if .Values.memd.enabled }}
+3. ノードごとの観測レポート（NodeMemoryReport）の確認：
+   kubectl get nmr
+{{- end }}
+
+{{- if not .Values.vap.enabled }}
+4. セキュリティ補足（Kubernetes v1.32+）：
+   自ノード以外の NodeMemoryReport 書き換えを防ぐには --set vap.enabled=true を推奨します（v1.32 未満では動作しません）。
+{{- end }}

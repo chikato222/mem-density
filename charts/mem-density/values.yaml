@@ -1,0 +1,119 @@
+# mem-density Helm Chart 既定値（既定は安全な dry-run 構成）。
+
+nameOverride: ""
+fullnameOverride: ""
+
+global:
+  # Private レジストリ（非公開 GHCR 等）から pull する場合に Secret 名を指定する
+  imagePullSecrets: []
+  # - name: ghcr-pull-secret
+
+memd:
+  enabled: true
+  image:
+    repository: ghcr.io/chikato222/mem-density-memd
+    # 空のときは Chart.appVersion を使う
+    tag: ""
+    pullPolicy: IfNotPresent
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  # 余剰 swap 貸し出し（段階2）と NodeMemoryReport 報告（段階3）
+  lendSwap: true
+  # 段階3 VM キャリブレーション済み値（0.05 = 5%）。保守的に残したい場合は 0.2（20%）へ上げる
+  swapReserve: 0.05
+  report: true
+  reportIntervalSeconds: 30
+  intervalSeconds: 5
+  # リリース自身の名前空間はテンプレート側で常に --exclude-ns に自動追加される
+  excludeNamespaces: []
+  extraArgs: []
+  cgroupHostPath: /sys/fs/cgroup
+  stateHostPath: /run/mem-density
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      memory: 64Mi
+  tolerations:
+    - operator: Exists
+  nodeSelector: {}
+  affinity: {}
+  podAnnotations: {}
+  podLabels: {}
+
+controller:
+  enabled: true
+  replicas: 1
+  image:
+    repository: ghcr.io/chikato222/mem-density-controller
+    # 空のときは Chart.appVersion を使う
+    tag: ""
+    pullPolicy: IfNotPresent
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  # 既定は false（dry-run：節約額と空き枠・満員判定の計測のみ）。
+  # true にすると満員ノードへ mem-density.io/memory-full:NoSchedule Taint を付与し、nodes RBAC も有効になる。
+  applyTaints: false
+  # applyTaints: true のリリースを helm uninstall した際、post-delete hook で全ノードから Taint を外す
+  clearTaintsOnUninstall: true
+  port: 8080
+  intervalSeconds: 30
+  staleAfterSeconds: 120
+  psiFullLimit: 5
+  memReservePct: 5
+  swapReservePct: 5
+  maxFullFraction: 0.5
+  scoreFullSlots: 10
+  # 例：96Mi ベンチ固定見積りを上書きしたい場合に整数（MB）を指定
+  podFootprintMb: null
+  # 例：Hetzner CX23 等なら 6 を指定すると月額節約額を算出
+  nodePriceMonth: null
+  currency: EUR
+  extraArgs: []
+  service:
+    type: ClusterIP
+    port: 8080
+    annotations: {}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      memory: 64Mi
+  tolerations:
+    - key: mem-density.io/memory-full
+      operator: Exists
+      effect: NoSchedule
+  nodeSelector: {}
+  affinity: {}
+  podAnnotations: {}
+  podLabels: {}
+
+vap:
+  # ValidatingAdmissionPolicy で memd による自ノード以外の NodeMemoryReport 書き込みを拒否する。
+  # 注意：Pod ServiceAccount トークンの node-name クレーム（Kubernetes v1.32+）が必須。
+  # v1.32 未満で有効にすると failurePolicy: Fail のため memd の報告がすべて拒否される。
+  enabled: false
+
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    additionalLabels: {}
+  prometheusRule:
+    enabled: false
+    additionalLabels: {}
+
+networkPolicy:
+  enabled: false
+  prometheusNamespaceSelector:
+    kubernetes.io/metadata.name: monitoring
+  prometheusPodSelector: {}
+  # k3s 等 hostNetwork の kube-scheduler から Extender (/extender/prioritize) を使う場合に制御プレーン IP/32 を指定
+  controlPlaneCidrs: []
+  extraIngress: []
