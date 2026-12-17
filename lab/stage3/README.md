@@ -77,7 +77,7 @@ kubectl delete -f ~/mem-density/deploy/controller.yaml
 |---|---|---|
 | 報告に `memAvailableBytes` | memd が /proc/meminfo の MemAvailable も送る | 「あと何個入るか」を数えるため |
 | `report::admit` | 空き枠（あと何個 Pod が入るか）と、満員の判定 | スケジューラは request しか見ず、31 個目も送ってくるため |
-| `density-controller` の `/admit` とログの `admit_dry_run` | 判定を見せるだけ（dry-run） | ノードに書く前に、判定が実測と合うかを見るため |
+| `density-controller` の `/admit`・`--apply-taints`・`clear-taints` | 満員判定の表示（既定 dry-run）と、`--apply-taints` 時の Taint 付け外し | 実機検証でキャリブレーション後（`--mem-reserve-pct 5`）、満員ノードへの新規配置を防ぐため |
 
 ## 新しく出てきた概念
 ### Taint と Toleration（汚れと、それを許す印）
@@ -118,7 +118,21 @@ cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports
 
 **やってみる 3（古い memd）**：`simulate ../lab/stage3/sample-reports.json`。MemAvailable が無いので空き枠は `unknown`、PSI full が高い node-c だけは `pressure` で満員になる。
 
-## VM で確かめること（まだ。VM を起動するときに）
-1. 新しい memd を入れ直し（`--report` 付き）、`kubectl get nmr -o yaml` に `memAvailableBytes` があるか。CRD も入れ直す（`kubectl apply -f deploy/crd-nodememoryreport.json`）。
-2. 均一ベンチで Pod を 26 → 31 に増やしながら、`curl -s localhost:8080/admit` の `slots` と `full` を記録する。
-3. 空き枠 0 になる Pod 数が、実際に不合格になる Pod 数（31）の手前かを見る。合わなければ、予備や Pod の大きさの推定を見直す（ADR-0016 の「未確定 1・2」）。
+## VM で確かめたこと（2026-12-17）
+1. 均一ベンチ（26〜31 Pod）で `nodesSaved`（N=30 で `0.128〜0.139`）と PSI 5% 境界を確認（[results-2026-12-17.md](results-2026-12-17.md)）。
+2. 実測に基づき `mem_reserve_pct`（既定 `5%`）を追加して `--apply-taints` と `clear-taints` を実装し、段階増設（N=30 で自動 Taint・N=32 で Pending ブロック＆既存 30 Pod 保護）→ ヒステリシス維持 → 自動解除までの E2E を完了（[results-2026-12-17-taint.md](results-2026-12-17-taint.md)）。
+3. [deploy/vap-nmr-self-node.yaml](../../deploy/vap-nmr-self-node.yaml) で自ノード限定書き込み VAP を検証（[results-2026-12-17-vap.md](results-2026-12-17-vap.md)）、混合ワークロード（`HOT_RATIO=0.4`）で `--apply-taints` 動作を確認（[results-2026-12-17-mixed-taint.md](results-2026-12-17-mixed-taint.md)）。まとめは [docs/stage3-report.md](../../docs/stage3-report.md)。
+
+### 追加マニフェスト・監視・Extender（[ADR-0017](../../docs/adr/0017-scheduler-extender-score.md)）
+- 自ノード限定 VAP：[deploy/vap-nmr-self-node.yaml](../../deploy/vap-nmr-self-node.yaml)
+- Scheduler Extender 設定例：[deploy/scheduler-extender-config.yaml](../../deploy/scheduler-extender-config.yaml)（`POST /extender/prioritize`）
+- コンテナイメージ版（`agent/Dockerfile`）：[deploy/image/memd.yaml](../../deploy/image/memd.yaml)・[deploy/image/controller.yaml](../../deploy/image/controller.yaml)
+- Grafana / Prometheus 定義：[deploy/monitoring/grafana-dashboard.json](../../deploy/monitoring/grafana-dashboard.json)・[deploy/monitoring/prometheus-rules.yaml](../../deploy/monitoring/prometheus-rules.yaml)
+
+### `--apply-taints` の試しかたと緊急解除
+```bash
+# controller を Taint 付与モードで動かす場合（deploy/controller.yaml の args に "--apply-taints" を足す）
+# 必要に応じて --mem-reserve-pct 5 / --swap-reserve-pct 5 で予備を調整できる
+# すべてのノードから満員 Taint を手で外すとき
+/opt/memd/density-controller clear-taints
+```

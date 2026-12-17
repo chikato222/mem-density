@@ -1,0 +1,27 @@
+# Kubernetes kube-scheduler 用 Scheduler Extender 設定例（ADR-0017）。
+# density-controller の POST /extender/prioritize を使い、空き枠（slots）が多いノードを優先する。
+#
+# 注意（k3s の場合）：
+# 1. k3s の kube-scheduler はホスト上で動くため Pod DNS（*.svc.cluster.local）を引けない。
+#    `kubectl -n mem-density get svc density-controller -o jsonpath='{.spec.clusterIP}'` で取得した
+#    ClusterIP へ <CONTROLLER_SERVICE_IP> を書き換えること。
+# 2. コントロールプレーンへ `/var/lib/rancher/k3s/scheduler-extender-config.yaml` として配置し、
+#    k3s server 引数（または /etc/rancher/k3s/config.yaml）に以下を追加する：
+#      kube-scheduler-arg:
+#        - "config=/var/lib/rancher/k3s/scheduler-extender-config.yaml"
+#    ※ clientConnection.kubeconfig には cluster-admin の /etc/rancher/k3s/k3s.yaml を渡さず、
+#       k3s が scheduler 用に発行した最小権限の cred/scheduler.kubeconfig を指定すること。
+apiVersion: kubescheduler.config.k8s.io/v1
+kind: KubeSchedulerConfiguration
+clientConnection:
+  kubeconfig: /var/lib/rancher/k3s/server/cred/scheduler.kubeconfig
+extenders:
+  - urlPrefix: "http://<CONTROLLER_SERVICE_IP>:8080"
+    prioritizeVerb: "extender/prioritize"
+    weight: 2
+    enableHTTPS: false
+    # Pod / 候補ノード名（NodeNames）だけを送る軽量モード
+    nodeCacheCapable: true
+    # フェイルオープン：density-controller 停止中でもスケジュールを止めない
+    ignorable: true
+    httpTimeout: 2s

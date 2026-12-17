@@ -1,6 +1,6 @@
 # ADR-0015：段階3 クラスタコントローラーと節約額（MVP）
 
-- 状態：採用（2026-12-09）。骨組みを作り、手元の `cargo test` で確かめた。クラスタ（VM）ではまだ動かしていない
+- 状態：採用（2026-12-09）。骨組みを作り、手元の `cargo test` と VM（`memlab`）での実測（2026-12-17）、および `ValidatingAdmissionPolicy` による自ノード限定書き込み（[vap-nmr-self-node.yaml](../../deploy/vap-nmr-self-node.yaml)）を確かめた
 - 段階：3
 - 関連：[ADR-0009](0009-daemonset.md)（DaemonSet）、[ADR-0011](0011-swap-lending.md)（swap 貸し出し）、[段階2 レポート](../stage2-report.md)
 
@@ -82,20 +82,28 @@
 ## トレードオフ・リスク
 - 「浮いた RAM」は推定。swap に出たメモリが本当に冷えていたか（後で読み戻されて遅くならないか）は、PSI の閾値でしか守っていない。
 - 0.23 台分のように端数が出る。実際にノードを 1 台減らせるのは、合計が 1 台分を超え、しかも Pod を寄せられるときだけ。
-- memd の権限で、どのノードの報告も書けてしまう（RBAC では「自分のノードの分だけ」に絞れない）。
+- memd の権限で、どのノードの報告も書けてしまう（RBAC では「自分のノードの分だけ」に絞れない） → 解決（2026-12-17、[vap-nmr-self-node.yaml](../../deploy/vap-nmr-self-node.yaml) で API サーバー側制限を追加）。
 - 報告は 30 秒ごとなので、ダッシュボードの数字は最大 30 秒ほど遅れる。
 
 ## 未確定・後で見直す点
 1. **節約額の式**：「貸した swap の使用量 ÷ RAM」は、段階2のベンチで実測した 26 → 30 Pod（約 13%）と合うかを、VM で `--report` を付けて比べる。合わなければ式を見直す（例：Pod 1 個あたりの使用量で割って「増えた Pod 数」も出す）。
 2. **PSI full 5% の線**：ノードを数えない線として妥当か。p99 レイテンシと突き合わせて決める。
-3. **権限の絞り込み**：ValidatingAdmissionPolicy で「サービスアカウントのトークンに入っているノード名と、報告の名前が一致するときだけ書ける」にする（新しい Kubernetes では、Pod に渡るトークンにノード名が入る。対応する版は使うときに確かめる）。
+3. **権限の絞り込み**：ValidatingAdmissionPolicy で「サービスアカウントのトークンに入っているノード名と、報告の名前が一致するときだけ書ける」にする（新しい Kubernetes では、Pod に渡るトークンにノード名が入る。対応する版は使うときに確かめる） → 解決（2026-12-17、k3s `v1.37.3+k3s1` で検証済み、下の「確かめたこと」および [results-2026-12-17-vap.md](../../lab/stage3/results-2026-12-17-vap.md) 参照）。
 4. **報告の間隔**（30 秒）と、古いとみなす時間（120 秒）。
-5. **スケジューラへの反映**の方式（上の表）。→ [ADR-0016](0016-scheduler-feedback.md)：まず満員のノードに Taint（今は dry-run）、その先に extender の Score。
-6. **コンテナイメージ**を作るか（今はノードの実行ファイルを借りる）。複数ノードのクラスタでは必要になる。
+5. **スケジューラへの反映**の方式（上の表） → 解決（[ADR-0016](0016-scheduler-feedback.md) の満員 Taint 実装・検証済み、Extender Score は [ADR-0017](0017-scheduler-extender-score.md) で設計・実装済み）。
+6. **コンテナイメージ**を作るか（今はノードの実行ファイルを借りる）。複数ノードのクラスタでは必要になる → 解決（2026-12-17、[agent/Dockerfile](../../agent/Dockerfile) と [deploy/image/](../../deploy/image/) を作成。実イメージビルド・配布は未実施）。
 7. 金額の単価は手で入れている。クラウドの価格 API から取るかは、後で考える。
 
-## 確かめたこと（2026-12-09、手元の PC で）
+## 確かめたこと
+### 1. 手元の PC で（2026-12-09）
 - `cargo test`：全 61 件合格（新しく足した report 6 件、controller 3 件、memd 3 件を含む）。`cargo clippy` の警告 0。
 - `density-controller simulate lab/stage3/sample-reports.json --node-price-month 6`：4 ノードのうち、古い 1 台と苦しい 1 台を除いた 2 台が数えられ、0.23 台分・月 1.38 EUR と出た。
 - memd の実行ファイルは 12.45MB → 12.76MB（+0.3MB）。
-- クラスタでは未確認（VM は電源オフ）。動かす手順は [lab/stage3/README.md](../../lab/stage3/README.md)。
+
+### 2. クラウド VM（`memlab`）で（2026-12-17、詳細：[lab/stage3/results-2026-12-17.md](../../lab/stage3/results-2026-12-17.md)）
+- DaemonSet の `memd`（`--lend-swap --swap-reserve 0.05 --report`）と `density-controller` を実クラスタで 40 分間（N=26〜31 スイープ）稼働させ、再起動 0・OOM 0 で動作することを確認。
+- **未確定 1（節約額の式）**：N=30 定常時の `nodesSaved` は `0.128〜0.139` 台分（N=26〜30 全体で `0.139〜0.172` 台分）となり、段階2の実測ノード削減比（26 → 30 Pod、1 − 26/30 ≈ `0.133` 台分）とよく一致した。
+- **未確定 2（PSI full 5% ライン）**：合格回（p99 29.4〜44.1ms）の負荷中 PSI full 最大は `0.00〜3.90%` ですべて `counted`、破綻した N=31 は `29〜62%` に急騰し `pressured` で除外された。ただし一斉起動直後の 60〜90 秒は一時的に `pressured` になる。
+- **安全装置**：N=31 で API が不応答になった際、memd の 3 秒書き込みタイムアウト保護（`report_error`）が実動作し、本業（回収・貸し出し）が API 待ちで停止しないことを確認。
+- **未確定 3（権限絞り込み・VAP）**：`deploy/vap-nmr-self-node.yaml`（[検証結果](../../lab/stage3/results-2026-12-17-vap.md)）を k3s に適用し、Pod SA トークンの `authentication.kubernetes.io/node-name` クレームと `metadata.name` / `spec.nodeName` の一致強制を検証。`memd` の定期報告は正常に継続し、他ノード名 CREATE および `spec.nodeName` 偽装 PATCH はともに HTTP 422（VAP 拒否）でブロックされた。
+- **未確定 6（コンテナイメージ化・C2）**：マルチステージ [agent/Dockerfile](../../agent/Dockerfile) と `/opt/memd/` の hostPath に依存しない自己完結マニフェスト（[deploy/image/memd.yaml](../../deploy/image/memd.yaml)・[deploy/image/controller.yaml](../../deploy/image/controller.yaml)）を追加し、複数ノード展開に向けた配布経路を用意した（ローカルでの `cargo build --release --locked` は確認済み、コンテナイメージのビルド・クラスタ配備は未実施）。

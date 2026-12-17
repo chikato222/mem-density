@@ -7,23 +7,33 @@
 //!   density-controller run [--listen 0.0.0.0:8080] [--interval 30] [--stale-after 120]
 //!                          [--psi-full-limit 5] [--node-price-month 6] [--currency EUR]
 //!                                                報告を見張り、interval ごとにまとめを JSON の1行で出す。
-//!                                                HTTP で / （表）、/summary（JSON）、/metrics（Prometheus）を返す。
+//!                                                HTTP で / （表）、/summary、/admit、/metrics、/healthz、POST /extender/prioritize を返す。
 //!
-//! 満員の判定（ADR-0016）の設定：[--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5]
+//! 満員の判定（ADR-0016）・採点（ADR-0017）の設定：
+//!   [--mem-reserve-pct 5] [--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5] [--score-full-slots 10]
 //!
-//! このコントローラーは読むだけで、ノードにも Pod にも何も書かない（ADR-0015）。
-//! 満員の判定も、今は dry-run（ログと /admit に出すだけ）。Taint を実際に付けるのは VM で確かめてから（ADR-0016）。
+//! 既定では読むだけで、ノードにも Pod にも何も書かない（dry-run、ADR-0015）。
+//! `--apply-taints` を付けたときだけ、満員ノードに `mem-density.io/memory-full:NoSchedule` を付け外しする（ADR-0016 第二歩）。
+//! `clear-taints` で、すべてのノードからこの Taint を外せる。
+
+mod http;
+mod taint;
 
 use futures::StreamExt;
+use http::{serve_loop, ControllerView, HttpServer};
+use k8s_openapi::api::core::v1::Node;
 use kube::runtime::{reflector, watcher, WatchStreamExt};
 use kube::{Api, CustomResourceExt};
-use report::admit::{plan, plan_to_prometheus, AdmitConfig, Plan, FULL_TAINT_KEY};
-use report::{summarize, to_prometheus, NodeMemoryReport, NodeMemoryReportSpec, SavingsConfig, Summary};
-use std::collections::BTreeSet;
+use report::admit::{plan, AdmitConfig, Plan, FULL_TAINT_KEY};
+use report::score::{score_nodes, ScoreConfig};
+use report::{summarize, NodeMemoryReport, NodeMemoryReportSpec, SavingsConfig, Summary};
+use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use taint::{clear_all_taints, load_full_nodes, orphaned_full_nodes, sync_node_taint, SyncOutcome};
 
 const USAGE: &str = "使い方:
   density-controller crd                     CRD を JSON で出す（kubectl apply -f - に渡す）
@@ -32,9 +42,11 @@ const USAGE: &str = "使い方:
                                              --full は「前回満員だったノード」（行ったり来たりしない仕組みを試す）
   density-controller run [--listen 0.0.0.0:8080] [--interval 30] [--stale-after 120]
                          [--psi-full-limit 5] [--node-price-month 6] [--currency EUR]
-                                             報告を見張り、まとめを出す。HTTP で / /summary /metrics /admit
-満員の判定の設定: [--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5]（今は dry-run、何も書かない）
-詳しくは agent/README.md と docs/adr/0015-cluster-controller.md、0016-scheduler-feedback.md";
+                         [--apply-taints]
+                                             報告を見張り、まとめを出す。HTTP で / /summary /metrics /admit /healthz /extender/prioritize
+  density-controller clear-taints            すべてのノードから満員 Taint（mem-density.io/memory-full）を外す
+満員の判定・採点の設定: [--mem-reserve-pct 5] [--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5] [--score-full-slots 10]
+詳しくは agent/README.md と docs/adr/0015-cluster-controller.md、0016-scheduler-feedback.md、0017-scheduler-extender-score.md";
 
 struct Args {
     cmd: String,
@@ -44,8 +56,11 @@ struct Args {
     now: Option<u64>,
     /// simulate で「前回満員だったノード」として扱う名前
     prev_full: BTreeSet<String>,
+    /// 満員ノードに実際に Taint を付け外しするか（--apply-taints、既定 false = dry-run）
+    apply_taints: bool,
     cfg: SavingsConfig,
     admit: AdmitConfig,
+    score: ScoreConfig,
 }
 
 fn parse_args(a: &[String]) -> Result<Args, String> {
@@ -63,11 +78,26 @@ fn parse_args(a: &[String]) -> Result<Args, String> {
     let ad = AdmitConfig::default();
     let admit = AdmitConfig {
         stale_after_s: cfg.stale_after_s,
+        mem_reserve_pct: num("--mem-reserve-pct")?.unwrap_or(ad.mem_reserve_pct),
         swap_reserve_pct: num("--swap-reserve-pct")?.unwrap_or(ad.swap_reserve_pct),
         pod_footprint_bytes: num("--pod-footprint-mb")?.map(|v| (v * 1024.0 * 1024.0) as u64),
         max_full_fraction: num("--max-full-fraction")?.unwrap_or(ad.max_full_fraction),
         ..ad
     };
+    let mut score = ScoreConfig::default();
+    if let Some(raw) = val("--score-full-slots") {
+        let slots: u64 = raw.parse().map_err(|_| format!("--score-full-slots は正の整数で指定してください: {raw}"))?;
+        if slots == 0 {
+            return Err("--score-full-slots は 1 以上で指定してください: 0".into());
+        }
+        score.full_score_slots = slots;
+    }
+    if !(0.0..=100.0).contains(&admit.mem_reserve_pct) {
+        return Err(format!("--mem-reserve-pct は 0〜100 で指定してください: {}", admit.mem_reserve_pct));
+    }
+    if !(0.0..=100.0).contains(&admit.swap_reserve_pct) {
+        return Err(format!("--swap-reserve-pct は 0〜100 で指定してください: {}", admit.swap_reserve_pct));
+    }
     // 1 より大きいと上限が効かず、クラスタ全体を満員にできてしまう（安全装置が外れる）ので拒否する
     if !(0.0..=1.0).contains(&admit.max_full_fraction) {
         return Err(format!("--max-full-fraction は 0〜1 で指定してください: {}", admit.max_full_fraction));
@@ -80,8 +110,10 @@ fn parse_args(a: &[String]) -> Result<Args, String> {
         interval: Duration::from_secs(num("--interval")?.map_or(30, |v| v as u64).max(1)),
         now: num("--now")?.map(|v| v as u64),
         prev_full: val("--full").map(|v| v.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default(),
+        apply_taints: a.iter().any(|x| x == "--apply-taints"),
         cfg,
         admit,
+        score,
     })
 }
 
@@ -139,27 +171,36 @@ fn table(s: &Summary) -> String {
 }
 
 /// 満員の判定を人が読む表にする（simulate と / で使う）。
-fn admit_table(p: &Plan) -> String {
+fn admit_table(p: &Plan, apply_taints: bool, score_cfg: &ScoreConfig) -> String {
     const MB: f64 = 1024.0 * 1024.0;
+    let mode = if apply_taints {
+        format!("active。満員なら Taint {FULL_TAINT_KEY}:NoSchedule を付与中")
+    } else {
+        format!("dry-run。満員なら Taint {FULL_TAINT_KEY}:NoSchedule を付ける予定")
+    };
     let mut o = format!(
-        "\n満員の判定（dry-run。満員なら Taint {FULL_TAINT_KEY}:NoSchedule を付ける予定）: 満員 {} 台、空いているノードにあと {} Pod\n",
+        "\n満員の判定（{mode}）: 満員 {} 台、空いているノードにあと {} Pod\n",
         p.full.len(),
         p.slots_open
     );
     if p.capped > 0 {
         o.push_str(&format!("注意: {} 台は満員だが、上限（--max-full-fraction）のため空きのままにした。ノードを足す合図\n", p.capped));
     }
-    o.push_str(&format!("{:<24} {:<6} {:<10} {:>6} {:>10} {:>8}\n", "ノード", "満員", "理由", "空き枠", "1Pod MB", "PSIfull"));
+    let names: Vec<String> = p.nodes.iter().map(|d| d.node.clone()).collect();
+    let scores: HashMap<String, i64> = score_nodes(score_cfg, p, &names).into_iter().map(|h| (h.host, h.score)).collect();
+    o.push_str(&format!("{:<24} {:<6} {:<10} {:>6} {:>10} {:>8} {:>6}\n", "ノード", "満員", "理由", "空き枠", "1Pod MB", "PSIfull", "Score"));
     for d in &p.nodes {
         let opt = |v: Option<String>| v.unwrap_or_else(|| "-".into());
+        let score = scores.get(&d.node).copied().unwrap_or(0);
         o.push_str(&format!(
-            "{:<24} {:<6} {:<10} {:>6} {:>10} {:>8.2}{}\n",
+            "{:<24} {:<6} {:<10} {:>6} {:>10} {:>8.2} {:>4}/10{}\n",
             d.node,
             if d.full { "はい" } else { "-" },
             d.reason,
             opt(d.slots.map(|x| x.to_string())),
             opt(d.footprint_bytes.map(|x| format!("{:.0}", x as f64 / MB))),
             d.psi_full,
+            score,
             if d.changed { "  ← 変わる" } else { "" }
         ));
     }
@@ -168,6 +209,14 @@ fn admit_table(p: &Plan) -> String {
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn block_on<F: Future<Output = Result<(), String>>>(fut: F) -> Result<(), String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio を起動できません: {e}"))?
+        .block_on(fut)
 }
 
 fn main() -> ExitCode {
@@ -182,11 +231,8 @@ fn main() -> ExitCode {
     let r = match args.cmd.as_str() {
         "crd" => serde_json::to_string_pretty(&NodeMemoryReport::crd()).map(|j| println!("{j}")).map_err(|e| e.to_string()),
         "simulate" => simulate(&args),
-        "run" => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("tokio を起動できません: {e}"))
-            .and_then(|rt| rt.block_on(run(&args))),
+        "clear-taints" => block_on(run_clear_taints()),
+        "run" => block_on(run(&args)),
         _ => {
             println!("{USAGE}");
             Ok(())
@@ -208,12 +254,65 @@ fn simulate(args: &Args) -> Result<(), String> {
     // 時刻を指定しなければ、いちばん新しい報告の時刻を「今」とする（サンプルが古い扱いにならないように）
     let now = args.now.unwrap_or_else(|| reps.iter().map(|r| r.observed_at).max().unwrap_or(0));
     print!("{}", table(&summarize(&args.cfg, &reps, now)));
-    print!("{}", admit_table(&plan(&args.admit, &reps, &args.prev_full, now)));
+    print!("{}", admit_table(&plan(&args.admit, &reps, &args.prev_full, now), false, &args.score));
     Ok(())
+}
+
+async fn run_clear_taints() -> Result<(), String> {
+    let client = kube::Client::try_default().await.map_err(|e| format!("Kubernetes に接続できません（KUBECONFIG を確認）: {e}"))?;
+    let nodes: Api<Node> = Api::all(client);
+    let cleared = clear_all_taints(&nodes).await?;
+    println!("{}", serde_json::json!({ "taints_cleared": cleared }));
+    Ok(())
+}
+
+struct LiveView {
+    store: reflector::Store<NodeMemoryReport>,
+    cfg: SavingsConfig,
+    last_plan: Mutex<Plan>,
+    apply_taints: bool,
+    taint_sync_errors: AtomicUsize,
+    score_cfg: ScoreConfig,
+}
+
+impl LiveView {
+    fn reports(&self) -> Vec<NodeMemoryReportSpec> {
+        self.store.state().iter().map(|r| r.spec.clone()).collect()
+    }
+}
+
+impl ControllerView for LiveView {
+    fn snapshot(&self) -> (Summary, Plan) {
+        let s = summarize(&self.cfg, &self.reports(), now_s());
+        let p = self.last_plan.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        (s, p)
+    }
+
+    fn apply_taints(&self) -> bool {
+        self.apply_taints
+    }
+
+    fn taint_sync_errors(&self) -> usize {
+        self.taint_sync_errors.load(Ordering::Relaxed)
+    }
+
+    fn score_config(&self) -> &ScoreConfig {
+        &self.score_cfg
+    }
+
+    fn render_html(&self, s: &Summary, p: &Plan) -> String {
+        format!(
+            "<!DOCTYPE html><meta charset=utf-8><meta http-equiv=refresh content=10><title>mem-density</title><pre>{}</pre>",
+            html_escape(&(table(s) + &admit_table(p, self.apply_taints, &self.score_cfg)))
+        )
+    }
 }
 
 async fn run(args: &Args) -> Result<(), String> {
     let client = kube::Client::try_default().await.map_err(|e| format!("Kubernetes に接続できません（KUBECONFIG を確認）: {e}"))?;
+    let nodes_api: Api<Node> = Api::all(client.clone());
+    // --apply-taints 時は起動時に現在のノード Taint を読んでおく（RBAC 不足もここで即検知する）
+    let mut prev_full = if args.apply_taints { load_full_nodes(&nodes_api).await? } else { BTreeSet::new() };
     let api: Api<NodeMemoryReport> = Api::all(client);
     // reflector：API サーバーの一覧を手元に写し、変わるたびに更新する（毎回一覧を取り直さない）
     let (reader, writer) = reflector::store();
@@ -229,64 +328,106 @@ async fn run(args: &Args) -> Result<(), String> {
     reader.wait_until_ready().await.map_err(|e| format!("NodeMemoryReport を読めません（CRD は入っていますか？）: {e}"))?;
 
     let listener = tokio::net::TcpListener::bind(&args.listen).await.map_err(|e| format!("{}: {e}", args.listen))?;
-    let reports = {
-        let reader = reader.clone();
-        move || reader.state().iter().map(|r| r.spec.clone()).collect::<Vec<_>>()
-    };
-    let snap = {
-        let reports = reports.clone();
-        let cfg = args.cfg.clone();
-        move || summarize(&cfg, &reports(), now_s())
-    };
-    // 満員の判定は interval ごとに 1 回だけ作り、HTTP はその最新を返す（前回の結果を使って行ったり来たりを防ぐため）
-    let last_plan: Arc<Mutex<Plan>> = Arc::new(Mutex::new(plan(&args.admit, &[], &BTreeSet::new(), now_s())));
-    let serve = {
-        let snap = snap.clone();
-        let last_plan = last_plan.clone();
-        async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else { continue };
-                let s = snap();
-                let p = last_plan.lock().map(|p| p.clone()).unwrap_or_else(|e| e.into_inner().clone());
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 1024];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let path = req.split_whitespace().nth(1).unwrap_or("/");
-                    let (ctype, body) = match path {
-                        "/metrics" => ("text/plain; version=0.0.4", to_prometheus(&s) + &plan_to_prometheus(&p)),
-                        "/summary" => ("application/json", serde_json::to_string(&s).unwrap_or_default()),
-                        "/admit" => ("application/json", serde_json::to_string(&p).unwrap_or_default()),
-                        _ => (
-                            "text/html; charset=utf-8",
-                            format!(
-                                "<!DOCTYPE html><meta charset=utf-8><meta http-equiv=refresh content=10><title>mem-density</title><pre>{}</pre>",
-                                html_escape(&(table(&s) + &admit_table(&p)))
-                            ),
-                        ),
-                    };
-                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                    let _ = sock.write_all(resp.as_bytes()).await;
-                });
-            }
-        }
-    };
-    tokio::spawn(serve);
-    eprintln!("{}", serde_json::json!({ "listening": args.listen }));
-    let mut prev_full = BTreeSet::new();
+    // HTTP サーバー起動直後のリクエストでも live reports が見えるように初期 Plan を作成する
+    let init_reps: Vec<NodeMemoryReportSpec> = reader.state().iter().map(|r| r.spec.clone()).collect();
+    let view = Arc::new(LiveView {
+        store: reader,
+        cfg: args.cfg.clone(),
+        last_plan: Mutex::new(plan(&args.admit, &init_reps, &prev_full, now_s())),
+        apply_taints: args.apply_taints,
+        taint_sync_errors: AtomicUsize::new(0),
+        score_cfg: args.score.clone(),
+    });
+    let server = Arc::new(HttpServer::new(view.clone()));
+    tokio::spawn(serve_loop(listener, server));
+    eprintln!("{}", serde_json::json!({ "listening": args.listen, "apply_taints": args.apply_taints }));
+    let mut dirty_nodes = BTreeSet::new();
     loop {
-        println!("{}", serde_json::to_string(&snap()).unwrap_or_default());
-        let p = plan(&args.admit, &reports(), &prev_full, now_s());
-        // 変わったときだけ出す（dry-run：ノードには何も書かない）
-        let changed: Vec<_> = p.nodes.iter().filter(|d| d.changed).collect();
-        if !changed.is_empty() || p.capped > 0 {
-            println!(
-                "{}",
-                serde_json::json!({ "admit_dry_run": { "full": p.full, "changed": changed, "capped": p.capped, "slotsOpen": p.slots_open } })
-            );
+        let reps = view.reports();
+        println!("{}", serde_json::to_string(&summarize(&args.cfg, &reps, now_s())).unwrap_or_default());
+        let p = plan(&args.admit, &reps, &prev_full, now_s());
+        if args.apply_taints {
+            let mut next_full = prev_full.clone();
+            let mut errs = 0usize;
+            for d in &p.nodes {
+                if d.changed || dirty_nodes.contains(&d.node) {
+                    match sync_node_taint(&nodes_api, &d.node, d.full).await {
+                        Ok(outcome) => {
+                            dirty_nodes.remove(&d.node);
+                            if d.full {
+                                next_full.insert(d.node.clone());
+                            } else {
+                                next_full.remove(&d.node);
+                            }
+                            if matches!(outcome, SyncOutcome::Added | SyncOutcome::Removed) {
+                                let action = if outcome == SyncOutcome::Added { "add" } else { "remove" };
+                                println!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "taint_applied": {
+                                            "node": d.node,
+                                            "action": action,
+                                            "reason": d.reason,
+                                            "slots": d.slots,
+                                            "psiFull": d.psi_full,
+                                        }
+                                    })
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            errs += 1;
+                            dirty_nodes.insert(d.node.clone());
+                            eprintln!("{}", serde_json::json!({ "taint_error": { "node": d.node, "wantFull": d.full, "error": e } }));
+                        }
+                    }
+                }
+            }
+            for node in orphaned_full_nodes(&prev_full, &p) {
+                match sync_node_taint(&nodes_api, &node, false).await {
+                    Ok(outcome) => {
+                        dirty_nodes.remove(&node);
+                        next_full.remove(&node);
+                        if outcome == SyncOutcome::Removed {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "taint_applied": {
+                                        "node": node,
+                                        "action": "remove",
+                                        "reason": "missing-report",
+                                        "slots": null,
+                                        "psiFull": null,
+                                    }
+                                })
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        errs += 1;
+                        dirty_nodes.insert(node.clone());
+                        eprintln!("{}", serde_json::json!({ "taint_error": { "node": node, "wantFull": false, "error": e } }));
+                    }
+                }
+            }
+            dirty_nodes.retain(|n| p.nodes.iter().any(|d| d.node == *n) || next_full.contains(n));
+            if p.capped > 0 {
+                println!("{}", serde_json::json!({ "admit_capped": { "capped": p.capped, "full": p.full, "slotsOpen": p.slots_open } }));
+            }
+            view.taint_sync_errors.store(errs, Ordering::Relaxed);
+            prev_full = next_full;
+        } else {
+            // 変わったときだけ出す（dry-run：ノードには何も書かない）
+            let changed: Vec<_> = p.nodes.iter().filter(|d| d.changed).collect();
+            if !changed.is_empty() || p.capped > 0 {
+                println!(
+                    "{}",
+                    serde_json::json!({ "admit_dry_run": { "full": p.full, "changed": changed, "capped": p.capped, "slotsOpen": p.slots_open } })
+                );
+            }
+            prev_full = p.full.iter().cloned().collect();
         }
-        prev_full = p.full.iter().cloned().collect();
-        *last_plan.lock().unwrap_or_else(|e| e.into_inner()) = p;
+        *view.last_plan.lock().unwrap_or_else(|e| e.into_inner()) = p;
         tokio::time::sleep(args.interval).await;
     }
 }
@@ -330,6 +471,30 @@ mod tests {
         assert!(parse_args(&s(&["x", "run", "--max-full-fraction", "-0.1"])).is_err());
         assert!(parse_args(&s(&["x", "run", "--max-full-fraction", "NaN"])).is_err());
         assert_eq!(parse_args(&s(&["x", "run", "--max-full-fraction", "1"])).unwrap().admit.max_full_fraction, 1.0);
+        // Taint 反映と予備割合の範囲
+        assert!(!parse_args(&s(&["x", "run"])).unwrap().apply_taints);
+        let a = parse_args(&s(&["x", "run", "--apply-taints", "--mem-reserve-pct", "7.5", "--swap-reserve-pct", "10"])).unwrap();
+        assert!(a.apply_taints);
+        assert_eq!(a.admit.mem_reserve_pct, 7.5);
+        assert_eq!(a.admit.swap_reserve_pct, 10.0);
+        assert!(parse_args(&s(&["x", "run", "--mem-reserve-pct", "-1"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--mem-reserve-pct", "101"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--mem-reserve-pct", "NaN"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--swap-reserve-pct", "-0.5"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--swap-reserve-pct", "105"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--swap-reserve-pct", "NaN"])).is_err());
+        assert_eq!(parse_args(&s(&["x", "run"])).unwrap().score.full_score_slots, 10);
+        assert_eq!(parse_args(&s(&["x", "run", "--score-full-slots", "20"])).unwrap().score.full_score_slots, 20);
+        assert!(parse_args(&s(&["x", "run", "--score-full-slots", "0"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--score-full-slots", "abc"])).is_err());
+    }
+
+    #[test]
+    fn taint_prometheus_outputs_mode_and_errors() {
+        let p = http::taint_prometheus(true, 2);
+        assert!(p.contains("memdensity_taint_apply_enabled 1\n"));
+        assert!(p.contains("memdensity_taint_sync_errors 2\n"));
+        assert!(http::taint_prometheus(false, 0).contains("memdensity_taint_apply_enabled 0\n"));
     }
 
     #[test]

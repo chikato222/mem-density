@@ -22,7 +22,7 @@ rules:
     resources: ["pods"]
     verbs: ["get", "list"]
   # 段階3（--report）：自分のノードの NodeMemoryReport を書く（ADR-0015）。
-  # RBAC では「自分のノードの分だけ」に絞れないので、今はどのノードの分も書ける（未確定・後で見直す点）
+  # RBAC では「自分のノードの分だけ」に絞れないため、他ノードへの偽装防止には deploy/vap-nmr-self-node.yaml を併用する
   - apiGroups: ["mem-density.io"]
     resources: ["nodememoryreports"]
     verbs: ["get", "create", "patch"]

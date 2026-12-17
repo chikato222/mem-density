@@ -1,7 +1,8 @@
-# density-controller：各ノードの memd の報告（NodeMemoryReport）を集めて、節約額を出す（段階3、ADR-0015）。
+# density-controller：各ノードの memd の報告（NodeMemoryReport）を集めて、節約額・満員判定・Extender Score を出す（段階3、ADR-0015 / 0016 / 0017）。
 # 先に CRD を入れる：kubectl apply -f deploy/crd-nodememoryreport.json
-# memd と同じく、段階3の MVP ではイメージを作らず、ノードに置いた実行ファイルを使う（/opt/memd/density-controller）。
-# 手順は lab/stage3/README.md。このコントローラーは読むだけで、何も書き換えない。
+# memd と同じく、単一ノード実験用ではノードに置いた実行ファイルを使う（/opt/memd/density-controller）。
+# コンテナイメージ版は deploy/image/controller.yaml を参照。
+# 手順は lab/stage3/README.md。既定は dry-run。args に "--apply-taints" を足すと満員ノードへ Taint を付け外しする。
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -16,6 +17,11 @@ rules:
   - apiGroups: ["mem-density.io"]
     resources: ["nodememoryreports"]
     verbs: ["get", "list", "watch"]
+  # ADR-0016 第二歩（--apply-taints / clear-taints 用）：満員ノードへの Taint 付与・解除
+  # dry-run のみ（--apply-taints なし）で運用する場合は、この nodes ルールを省略できる
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -45,14 +51,28 @@ spec:
       labels: {app: density-controller}
     spec:
       serviceAccountName: density-controller
+      # 満員ノードに自 Pod が再スケジュールされても締め出されないようにする
+      tolerations:
+        - key: mem-density.io/memory-full
+          operator: Exists
+          effect: NoSchedule
       containers:
         - name: controller
           image: ubuntu:24.04     # 実行ファイルはノードから借りる（memd と同じ）
           command: ["/opt/memd/density-controller"]
           # ノード 1 台の月額を入れると、金額も出る（例：Hetzner CX23 は約 6 EUR。値は自分の環境に合わせる）
+          # Taint を実際に付けるときは "--apply-taints" を足す（ADR-0016 第二歩）
           args: ["run", "--listen", "0.0.0.0:8080", "--node-price-month", "6", "--currency", "EUR"]
           ports:
             - {name: http, containerPort: 8080}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 2
+            periodSeconds: 10
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits: {memory: 64Mi}
@@ -72,6 +92,7 @@ kind: Service
 metadata:
   name: density-controller
   namespace: mem-density
+  labels: {app: density-controller}
 spec:
   selector: {app: density-controller}
   ports:
