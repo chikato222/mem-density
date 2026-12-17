@@ -1,0 +1,193 @@
+name: Release Images & Helm Chart
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.1.0-rc.1)"
+        required: true
+        type: string
+      push_artifacts:
+        description: "Actually push OCI images and Helm chart to GHCR (false = dry-run build)"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Pre-Release Verification
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.100.0 + clippy
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "agent -> target"
+
+      - name: Install shellcheck & PyYAML
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends shellcheck
+          fi
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Run harness, Helm lint & promtool verification
+        run: |
+          ./.harness/check.sh
+          helm lint charts/mem-density
+          USE_DOCKER_PROMTOOL=1 ./deploy/monitoring/check-promrules.sh
+
+  publish-images:
+    name: Multi-Arch Images (${{ matrix.target }})
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - memd
+          - controller
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute validated version & OCI tags
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUSH: ${{ inputs.push_artifacts }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RAW_VERSION="${REF_NAME#v}"
+          else
+            RAW_VERSION="${INPUT_VERSION#v}"
+          fi
+          if [[ ! "$RAW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid semver version '$RAW_VERSION'" >&2
+            exit 1
+          fi
+          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          SHOULD_PUSH="false"
+          if [[ "$REF" == refs/tags/v* ]] || [[ "$INPUT_PUSH" == "true" ]]; then
+            SHOULD_PUSH="true"
+          fi
+          IMAGE="ghcr.io/${OWNER_LOWER}/mem-density-${TARGET}"
+          TAGS="${IMAGE}:${RAW_VERSION}"
+          if [[ "$REF" == refs/tags/v* ]] && [[ "$RAW_VERSION" != *-* ]]; then
+            TAGS="${TAGS},${IMAGE}:latest"
+          fi
+          {
+            echo "version=${RAW_VERSION}"
+            echo "owner_lower=${OWNER_LOWER}"
+            echo "should_push=${SHOULD_PUSH}"
+            echo "tags=${TAGS}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: steps.meta.outputs.should_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.target }} (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: agent
+          file: agent/Dockerfile
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.meta.outputs.should_push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+
+  publish-chart-and-release:
+    name: Publish Helm Chart & GitHub Release
+    needs:
+      - verify
+      - publish-images
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.push_artifacts == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Package & push Helm chart to GHCR OCI
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            VERSION="${REF_NAME#v}"
+          else
+            VERSION="${INPUT_VERSION#v}"
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid semver version '$VERSION'" >&2
+            exit 1
+          fi
+          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+
+          mkdir -p dist
+          helm package charts/mem-density --version "$VERSION" --app-version "$VERSION" -d dist
+          CHART_TGZ="dist/mem-density-${VERSION}.tgz"
+
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          helm push "$CHART_TGZ" "oci://ghcr.io/${OWNER_LOWER}/charts"
+
+          if [[ "$REF" == refs/tags/v* ]]; then
+            TAG="$REF_NAME"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$CHART_TGZ" --clobber
+            else
+              gh release create "$TAG" "$CHART_TGZ" --generate-notes --title "$TAG"
+            fi
+          fi

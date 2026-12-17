@@ -29,7 +29,7 @@ spec:
           description: "Auto-generated derived type for NodeMemoryReportSpec via `CustomResource`"
           properties:
             spec:
-              description: |
+              description: |-
                 memd が書く、1 ノード分の状態。
 
                 値は「memd がそのとき見たもの」で、命令ではない。だから `status` ではなく `spec` に置く
@@ -39,7 +39,7 @@ spec:
                   description: "swap 貸し出し（--lend-swap）が動いているか"
                   type: boolean
                 memAvailableBytes:
-                  description: |
+                  description: |-
                     ノードの MemAvailable（/proc/meminfo、バイト）。空き枠の計算に使う（ADR-0016）。
                     古い memd は送らないので、無くても読めるようにしておく（無ければ空き枠は「分からない」）
                   format: uint64
@@ -84,7 +84,7 @@ spec:
                   minimum: 0.0
                   type: integer
                 swapLentUsedBytes:
-                  description: |
+                  description: |-
                     貸した分のうち、実際に使われている量（バイト）。
                     コンテナごとに「swap 使用量 − もとの上限」の正の部分を足したもの。
                     LimitedSwap だけなら RAM に置くしかなかった（か、OOM になった）メモリ ＝ 節約額の元になる量
