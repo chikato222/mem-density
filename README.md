@@ -77,7 +77,7 @@ helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density \
 ```
 
 - `controller.applyTaints=true`：満員ノードへの `mem-density.io/memory-full:NoSchedule` Taint 付与・解除および `nodes` RBAC を有効化（leader election 未実装のため `controller.replicas` は `1` 固定）。
-  - Taint 付与を後からオフへ戻す（`helm upgrade --set controller.applyTaints=false`）と、`post-upgrade` フックが残存 Taint を自動解除します。GitOps（ArgoCD / Flux 等で Helm `lookup` が無効）の場合は `--set controller.clearTaintsOnUpgrade=true` を一時指定するか、手動で `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-` を実行してください。
+  - Taint 付与を後からオフへ戻す（`helm upgrade --set controller.applyTaints=false`）と、`post-upgrade` フックが残存 Taint を自動解除します。GitOps（ArgoCD / Flux 等で Helm `lookup` が無効）の場合は `--set controller.clearTaintsOnUpgrade=true` を一時指定するか、手動で `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-` を実行してください。なお `helm rollback` で戻した場合は `post-upgrade` フックが動かないため、rollback 後に手動で `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-` を実行してください。
 - `vap.enabled=true`：Kubernetes v1.32+ の SA トークン `node-name` クレームを用い、`memd` が自ノード以外の `NodeMemoryReport` を更新できないよう強制（v1.32 未満では有効にしないでください）。
 - `networkPolicy.enabled=true`：ポート `8080` への Ingress を許可元（Prometheus 名前空間等、k3s の場合は `networkPolicy.controlPlaneCidrs`）に制限。
 - **CRD に関する注意**：Helm の仕様上 `charts/mem-density/crds/` は `helm upgrade` で自動更新されません。CRD が更新された版へ上げる際は事前に `kubectl apply -f deploy/crd-nodememoryreport.json` を実行してください。

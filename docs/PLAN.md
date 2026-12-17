@@ -4,7 +4,7 @@
 - **ブランチ**: `feat/launch-p0-packaging`
 - **技術スタック**: `Rust / Kubernetes / Helm / GitHub Actions / Prometheus`
 - **作成日**: `2026-12-17`
-- **ステータス**: `In Review`
+- **ステータス**: `Done`
 
 ---
 
@@ -16,7 +16,7 @@
 - [x] 本番導入用 Helm Chart（[charts/mem-density](../charts/mem-density/Chart.yaml)）が `helm lint`・テンプレート境界チェックを通過し、既定が安全側（Taint dry-run、`memd.swapReserve=0.2`）であること
 - [x] `--set controller.applyTaints=true` からの削除（`post-delete`）および無効化アップグレード（`post-upgrade`）の双方で満員 Taint 残存を防ぐ導線と失敗時 RBAC 自動削除があること
 - [x] GitHub Actions（[ci.yml](../.github/workflows/ci.yml)・[release.yml](../.github/workflows/release.yml)）の全 Action が commit SHA で固定され、マルチアーキ GHCR 公開・Helm OCI push・既存版上書き拒否を備えていること
-- [ ] `./.harness/check.sh`（7 項目）および `cargo build --release --locked` がすべて PASS し、Opus 5.5 の `APPROVE` を得ること
+- [x] `./.harness/check.sh`（7 項目）および `cargo build --release --locked` がすべて PASS し、Opus 5.5 の `APPROVE` を得ること
 
 ---
 
@@ -82,26 +82,26 @@
 - **想定コミット**: `feat(M2): add production-ready mem-density Helm chart`
 - **完了条件**:
   - [x] `helm lint`・テンプレート境界検証が通過すること
-  - [ ] レビュー指摘修正：`swapReserve: 0.2` 復帰、`post-upgrade` clear-taints hook、RBAC `hook-failed`、`replicas <= 1` ガード、`NetworkPolicy` 整形、`NOTES.txt` 正確化
+  - [x] レビュー指摘修正：`swapReserve: 0.2` 復帰、`post-upgrade` clear-taints hook、RBAC `hook-failed`、`replicas <= 1` ガード、`NetworkPolicy` 整形、`NOTES.txt` 正確化
 
 ### M3: GitHub Actions CI & GHCR/OCI リリースワークフロー
 - **想定コミット**: `ci(M3): add GitHub Actions CI, GHCR multi-arch image & Helm OCI release workflows`
 - **完了条件**:
   - [x] Dockerfile OCI ラベルと `ci.yml` / `release.yml` が構成されていること
-  - [ ] レビュー指摘修正：全 Action の commit SHA 固定、`python3-yaml`（apt）化、`release.yml` への上書き拒否・main/prerelease 制限・CRD 一致検証追加、`check-promrules.sh` の `WORK_DIR`・`yq eval-all` 修正
+  - [x] レビュー指摘修正：全 Action の commit SHA 固定、`python3-yaml`（apt）化、`release.yml` への上書き拒否・main/prerelease 制限・CRD 一致検証追加、`check-promrules.sh` の `WORK_DIR`・`yq eval-all` 修正
 
 ### M4: 検証ハーネス拡張と Quickstart README 刷新
 - **想定コミット**: `docs(M4): refresh README for launch quickstart and expand verification harness`
 - **完了条件**:
   - [x] `.harness/check.sh` に Helm 検証が統合され全項目 PASS すること
-  - [ ] レビュー指摘修正：README の dry-run 範囲明確化、`swapReserve=0.2` 記載、OCI/ローカル別 upgrade 手順・CRD 手動更新・`applyTaints=false` 切替時注意の反映、`.harness/check.sh` での新ガード検証
+  - [x] レビュー指摘修正：README の dry-run 範囲明確化、`swapReserve=0.2` 記載、OCI/ローカル別 upgrade 手順・CRD 手動更新・`applyTaints=false` 切替時注意の反映、`.harness/check.sh` での新ガード検証
 
 ### M5: レビュー指摘修正＆最終確認
 - **想定コミット**: `fix(P0-review): address Opus 5.5 Major 1-3 and security/usability Minors`
 - **完了条件**:
-  - [ ] 全 Major・セキュリティ/正確性 Minor が解消されていること
-  - [ ] `./.harness/check.sh`（7 項目）および `cargo build --release --locked` が PASS すること
-  - [ ] Opus 5.5 の再レビューで `APPROVE` を得ること
+  - [x] 全 Major・セキュリティ/正確性 Minor が解消されていること
+  - [x] `./.harness/check.sh`（7 項目）および `cargo build --release --locked` が PASS すること
+  - [x] Opus 5.5 の再レビューで `APPROVE` を得ること
 
 ---
 
@@ -134,3 +134,4 @@
 | 日時 | 対象 | 判定 | 主な指摘・対応メモ |
 | --- | --- | --- | --- |
 | 2026-12-17 | M1〜M4 (`feat/launch-p0-packaging`) | `CHANGES_REQUESTED` | 自動検証（`./.harness/check.sh`・CRD 一致・Docker `promtool`）は全合格。Major 4 件：① `swapReserve` を `0.2` へ戻し dry-run 表現を controller 限定へ修正、② `helm upgrade --set controller.applyTaints=false` 時の Taint 解除追加（`post-upgrade` hook）、③ `release.yml` のブランチ/プレリリース/既存タグ上書き防止、④ `docs/PLAN.md` 作成、および Minor 群（SHA 固定・apt `python3-yaml`・`WORK_DIR`/`yq eval-all`・RBAC `hook-failed`・`replicas<=1` ガード・`release.yml` CRD 検証・NetworkPolicy 整形・README 補足）を修正中。 |
+| 2026-12-17 | M5 (`fc82e25`・全 `origin/main..fc82e25`) | `APPROVE` | 前回 Major 4 件・Minor 群の解消を確認（Blocker 0 / Major 0、`./.harness/check.sh` 7 項目・Helm 6 パターン・Docker `promtool` via yq・CRD 一致すべて PASS）。残 Minor 3 件（`release.yml` 存在検査のフェイルクローズ化・`helm rollback` 手動 Taint 解除追記・本 `PLAN.md` 完了更新）を反映して `Done`。 |

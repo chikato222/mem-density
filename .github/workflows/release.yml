@@ -157,8 +157,16 @@ jobs:
           IMAGE: ${{ steps.meta.outputs.image }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then
+          set +e
+          INSPECT_OUT="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" 2>&1)"
+          RC=$?
+          set -e
+          if (( RC == 0 )); then
             echo "ERROR: Image tag ${IMAGE}:${VERSION} already exists. Refusing to overwrite." >&2
+            exit 1
+          fi
+          if ! grep -qiE 'not found|manifest unknown|name unknown|no such manifest' <<<"$INSPECT_OUT"; then
+            echo "ERROR: Failed to inspect ${IMAGE}:${VERSION} (rc=$RC): $INSPECT_OUT" >&2
             exit 1
           fi
 
@@ -223,8 +231,16 @@ jobs:
           CHART_OCI="oci://ghcr.io/${OWNER_LOWER}/charts"
 
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          if helm show chart "${CHART_OCI}/mem-density" --version "$VERSION" >/dev/null 2>&1; then
+          set +e
+          SHOW_OUT="$(helm show chart "${CHART_OCI}/mem-density" --version "$VERSION" 2>&1)"
+          RC=$?
+          set -e
+          if (( RC == 0 )); then
             echo "ERROR: Helm chart ${CHART_OCI}/mem-density:${VERSION} already exists. Refusing to overwrite." >&2
+            exit 1
+          fi
+          if ! grep -qiE 'not found|manifest unknown|name unknown|404' <<<"$SHOW_OUT"; then
+            echo "ERROR: Failed to inspect ${CHART_OCI}/mem-density:${VERSION} (rc=$RC): $SHOW_OUT" >&2
             exit 1
           fi
 

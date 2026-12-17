@@ -12,6 +12,7 @@ mem-density {{ .Chart.AppVersion }} が名前空間 {{ .Release.Namespace }} に
 {{- if .Values.controller.clearTaintsOnUninstall }}
    - helm uninstall 時は post-delete hook、applyTaints=false への upgrade 時は post-upgrade hook（{{ include "mem-density.fullname" . }}-clear-taints）が満員 Taint を自動解除します
    - GitOps 環境で無効化する場合は --set controller.clearTaintsOnUpgrade=true を併用するか、事前に kubectl taint nodes --all mem-density.io/memory-full:NoSchedule- を実行してください
+   - 注意：helm rollback で Taint 無効リビジョンへ戻した場合は post-upgrade フックが動かないため、rollback 後に手動で kubectl taint nodes --all mem-density.io/memory-full:NoSchedule- を実行してください
 {{- else }}
    - アンインストール・無効化時は手動で kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-（または density-controller clear-taints）を実行してください
 {{- end }}
