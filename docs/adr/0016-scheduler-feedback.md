@@ -121,3 +121,4 @@ RAM 3.8GB・swap 4GB、Pod 1 個 235MB、システム約 500MB、RAM の残り�
 - VM 上の段階増設（N=28→29→30）では `slots` が `2 → 1 → 0` と推移し、N=30 到達時に `reason: "no-slots"` で `mem-density.io/memory-full:NoSchedule` が自動付与された（p99 `49.95ms`, errors `0`）。
 - N=32 へ超過投入しても新規 2 Pod は `Pending`（`had untolerated taint`）で止まり、既存 30 Pod は `p99 30.50ms`・`errors 0`・`OOM 0` で保護された。
 - スケールダウン時は N=29（`slots=1`, `holding`）で Taint を維持し、N=28（`slots=2`, `open`）で自動解除、続く N=29 再増設も即完了。`clear-taints` サブコマンドによる一括解除も確認済み。
+- **未確定 5（混合ワークロード：2026-12-17、[結果](../../lab/stage3/results-2026-12-17-mixed-taint.md)）**：`sandbox`（~200MB）と `sandbox-hot`（~115MB）を `HOT_RATIO=0.4` で混在させると、推定 1Pod 大きさが自動で `~170MB` に適応し、`N=30`（`slots=6`）・`N=34`（`slots=3`）を通過して **`N=36`（`SwapFree=346MB`, `p99=101.3ms`）で `slots=0`・Taint 付与**が発火した。`+2 cold`（`N=38`）は `Pending` でブロックされ既存 36 Pod（`p99=82.6ms`, OOM 0）が守られた。一方、サイズ差が極端な Pod が混ざる場合は平均値推定の誤差や、`HOT` 走査による CPU/帯域負荷（メモリに余裕があっても p99 が上がる）に注意が要る。

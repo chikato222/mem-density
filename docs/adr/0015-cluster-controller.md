@@ -1,6 +1,6 @@
 # ADR-0015：段階3 クラスタコントローラーと節約額（MVP）
 
-- 状態：採用（2026-12-09）。骨組みを作り、手元の `cargo test` と VM（`memlab`）での実測（2026-12-17）で確かめた。次は権限絞り込みと B1（Taint 実装）へ進む
+- 状態：採用（2026-12-09）。骨組みを作り、手元の `cargo test` と VM（`memlab`）での実測（2026-12-17）、および `ValidatingAdmissionPolicy` による自ノード限定書き込み（[vap-nmr-self-node.yaml](../../deploy/vap-nmr-self-node.yaml)）を確かめた
 - 段階：3
 - 関連：[ADR-0009](0009-daemonset.md)（DaemonSet）、[ADR-0011](0011-swap-lending.md)（swap 貸し出し）、[段階2 レポート](../stage2-report.md)
 
@@ -105,3 +105,4 @@
 - **未確定 1（節約額の式）**：N=30 定常時の `nodesSaved` は `0.128〜0.139` 台分（N=26〜30 全体で `0.139〜0.172` 台分）となり、段階2の実測ノード削減比（26 → 30 Pod、1 − 26/30 ≈ `0.133` 台分）とよく一致した。
 - **未確定 2（PSI full 5% ライン）**：合格回（p99 29.4〜44.1ms）の負荷中 PSI full 最大は `0.00〜3.90%` ですべて `counted`、破綻した N=31 は `29〜62%` に急騰し `pressured` で除外された。ただし一斉起動直後の 60〜90 秒は一時的に `pressured` になる。
 - **安全装置**：N=31 で API が不応答になった際、memd の 3 秒書き込みタイムアウト保護（`report_error`）が実動作し、本業（回収・貸し出し）が API 待ちで停止しないことを確認。
+- **未確定 3（権限絞り込み・VAP）**：`deploy/vap-nmr-self-node.yaml`（[検証結果](../../lab/stage3/results-2026-12-17-vap.md)）を k3s に適用し、Pod SA トークンの `authentication.kubernetes.io/node-name` クレームと `metadata.name` / `spec.nodeName` の一致強制を検証。`memd` の定期報告は正常に継続し、他ノード名 CREATE および `spec.nodeName` 偽装 PATCH はともに HTTP 422（VAP 拒否）でブロックされた。

@@ -1,0 +1,41 @@
+# memd が「自分のノードの NodeMemoryReport」だけを書けるように制限する ValidatingAdmissionPolicy（ADR-0015 未確定 3）。
+# Pod の ServiceAccount トークンに含まれる node-name クレーム（Kubernetes v1.32+ の標準機能）と、
+# NodeMemoryReport の metadata.name および spec.nodeName の一致を API サーバー側で強制する。
+# 適用：kubectl apply -f deploy/vap-nmr-self-node.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: memd-nmr-self-node-only
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["mem-density.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["nodememoryreports"]
+        scope: "Cluster"
+  matchConditions:
+    - name: is-memd-serviceaccount
+      expression: "request.userInfo.username == 'system:serviceaccount:mem-density:memd'"
+  validations:
+    - expression: >-
+        'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+        size(request.userInfo.extra['authentication.kubernetes.io/node-name']) == 1 &&
+        request.userInfo.extra['authentication.kubernetes.io/node-name'][0] == object.metadata.name &&
+        request.userInfo.extra['authentication.kubernetes.io/node-name'][0] == object.spec.nodeName
+      messageExpression: >-
+        'memd は自ノード名と一致する NodeMemoryReport のみ更新できます (token node=' +
+        (('authentication.kubernetes.io/node-name' in request.userInfo.extra && size(request.userInfo.extra['authentication.kubernetes.io/node-name']) == 1)
+          ? string(request.userInfo.extra['authentication.kubernetes.io/node-name'][0])
+          : 'missing') +
+        ', metadata.name=' + object.metadata.name +
+        ', spec.nodeName=' + object.spec.nodeName + ')'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: memd-nmr-self-node-only
+spec:
+  policyName: memd-nmr-self-node-only
+  validationActions: ["Deny"]
