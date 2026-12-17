@@ -129,7 +129,8 @@ helm uninstall mem-density --namespace mem-density
 1. ノードエージェント MVP（cgroup v2 操作のみ） ← 完了（メモリ 8〜13% 減・26 Pod、[完了レポート](docs/stage1-report.md)）
 2. 学習型ポリシー & swap 貸し出し ← 完了（96Mi 最大 Pod 数 `26 → 30` +15%、[段階2 レポート](docs/stage2-report.md)）
 3. クラスタコントローラー・節約額・Taint・Extender Score ← 完了（[段階3 レポート](docs/stage3-report.md)、[ADR-0015](docs/adr/0015-cluster-controller.md)、[ADR-0016](docs/adr/0016-scheduler-feedback.md)、[ADR-0017](docs/adr/0017-scheduler-extender-score.md)）
-4. ローンチ基盤（P0：CI / GHCR マルチアーキ公開 / Helm Chart / NetworkPolicy / Quickstart）＆Web ダッシュボード・シミュレーター（案 A・案 B） ← 整備済み
+4. ローンチ基盤（P0：CI / GHCR マルチアーキ公開 / Helm Chart / NetworkPolicy / Quickstart）＆Web ダッシュボード・シミュレーター（案 A・案 B） ← 完了（`v0.1.0` 公開済み）
+5. `v0.1.1`〜`v0.3.0`（CI 高速化・LP 英語化・マルチノード Extender 実測・実ワークロード検証・Leader Election・Autoscaler 連携） ← 詳細は [docs/ROADMAP.md](docs/ROADMAP.md)
 
 ## フォルダ構成
 

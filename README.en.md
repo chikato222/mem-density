@@ -137,6 +137,7 @@ helm uninstall mem-density --namespace mem-density
 ```
 
 - Contributing Guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Roadmap (`v0.1.1`–`v0.3.0`): [docs/ROADMAP.md](docs/ROADMAP.md)
 - Security Policy & Private Reporting: [SECURITY.md](SECURITY.md)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Release Checklist: [docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md)
