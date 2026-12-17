@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mem-density — Kubernetes メモリ密度最適化＆節約額シミュレーター</title>
+<meta name="description" content="Kubernetes の LimitedSwap を拡張し、Pod 密度 +15%・満員ノード Taint 保護・Scheduler Extender Score・節約額ダッシュボードを提供する Rust 製コントローラー。">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="container topbar-inner">
+    <a class="logo" href="#top">
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2" y="3" width="9" height="8" rx="2" fill="#059669"/>
+        <rect x="13" y="3" width="9" height="8" rx="2" fill="#0f172a"/>
+        <rect x="2" y="13" width="20" height="8" rx="2" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+      </svg>
+      <span>mem-density</span>
+    </a>
+    <nav class="nav-links">
+      <a href="#simulator">節約額シミュレーター</a>
+      <a href="#evidence">VM 実測データ</a>
+      <a href="#quickstart">5分 Helm 導入</a>
+      <a href="#safety">安全設計</a>
+      <a href="https://github.com/chikato222/mem-density" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="container">
+      <span class="eyebrow">Rust × cgroup v2 × Kubernetes NodeSwap (LimitedSwap)</span>
+      <h1>同じ Kubernetes ノードに、より多くの Pod を安全に。</h1>
+      <p class="hero-lead">
+        <code>mem-density</code> はノードの余剰 swap を安全な範囲でコンテナへ貸し出し、
+        満員ノードへの新規配置抑止（Taint）・空き枠スコア（Scheduler Extender）・月額節約額の可視化を一式で提供します。
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#simulator">クラスタの節約額を試算する</a>
+        <a class="btn" href="#quickstart">Helm で 5 分導入する</a>
+      </div>
+      <div class="proof-strip">
+        <div class="proof-card">
+          <div class="proof-val">26 → 30 Pod (+15%)</div>
+          <div class="proof-label">96Mi 均一ベンチでの最大収容数（VM 実測・OOM 0）</div>
+        </div>
+        <div class="proof-card">
+          <div class="proof-val">0.128〜0.139 台分</div>
+          <div class="proof-label">N=30 時の推定節約ノード比（理論値 0.133 と一致）</div>
+        </div>
+        <div class="proof-card">
+          <div class="proof-val">p99 30.50ms / OOM 0</div>
+          <div class="proof-label">満員 Taint で 32 Pod 超過投入をブロックし既存 Pod を保護</div>
+        </div>
+        <div class="proof-card">
+          <div class="proof-val">64Mi RAM 枠 / 非 root</div>
+          <div class="proof-label">controller は UID 65534・読み取り専用ルート FS</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="simulator">
+    <div class="container">
+      <div class="section-head">
+        <h2>インタラクティブ節約額＆空き枠シミュレーター</h2>
+        <p>クラスタ規模からの即試算と、実機 <code>kubectl get nmr -o json</code> をそのまま貼って検証できる実測シミュレーターの両方に対応しています。</p>
+      </div>
+
+      <div class="panel">
+        <div class="tabs" id="sim-tabs">
+          <button class="btn btn-sm active" type="button" data-tab="cluster">1. クラスタ構成から即試算</button>
+          <button class="btn btn-sm" type="button" data-tab="nmr">2. kubectl get nmr -o json 実測診断</button>
+        </div>
+
+        <div id="tab-cluster" class="tab-panel active">
+          <div class="preset-row" id="cloud-presets"></div>
+          <div class="sim-grid">
+            <div>
+              <div class="field">
+                <label>ノード台数 <span id="lbl-nodes"></span></label>
+                <input id="c-nodes" type="number" min="1" max="10000" value="10">
+              </div>
+              <div class="inline-2">
+                <div class="field">
+                  <label>ノード RAM (GB)</label>
+                  <input id="c-ram" type="number" min="1" max="4096" value="4">
+                </div>
+                <div class="field">
+                  <label>1 Pod 実使用 (MB)</label>
+                  <input id="c-podmb" type="number" min="16" max="65536" value="235">
+                </div>
+              </div>
+              <div class="inline-2">
+                <div class="field">
+                  <label>ノード 1 台月額</label>
+                  <input id="c-price" type="number" min="0" step="0.5" value="6">
+                </div>
+                <div class="field">
+                  <label>通貨</label>
+                  <select id="c-cur">
+                    <option value="EUR">EUR</option>
+                    <option value="USD">USD</option>
+                    <option value="JPY">JPY</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label>密度向上見込み (%) <span id="lbl-gain">15%</span></label>
+                <input id="c-gain" type="range" min="5" max="30" step="1" value="15">
+              </div>
+              <div class="field">
+                <label style="justify-content:flex-start;gap:8px;cursor:pointer;">
+                  <input id="c-taints" type="checkbox" style="width:auto;"> 生成する Helm コマンドに <code>applyTaints=true</code> を含める
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <div class="kpi-grid">
+                <div class="kpi-box">
+                  <div class="lbl">削減見込みノード数</div>
+                  <div class="val" id="c-res-nodes">-</div>
+                  <div class="sub" id="c-res-gain">-</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="lbl">月間推定節約額</div>
+                  <div class="val" id="c-res-month">-</div>
+                  <div class="sub" id="c-res-year">-</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="lbl">追加収容できる Pod 数</div>
+                  <div class="val" id="c-res-extra">-</div>
+                  <div class="sub" id="c-res-pods">-</div>
+                </div>
+              </div>
+
+              <div class="chart-box">
+                <div class="chart-title">クラスタ全体の Pod 収容目安比較（標準構成 vs mem-density）</div>
+                <svg id="c-chart" class="chart-svg" viewBox="0 0 640 130" role="img" aria-label="Pod 収容数比較"></svg>
+              </div>
+
+              <div class="code-wrap">
+                <button class="copy-btn" type="button" data-copy="c-helm">コピー</button>
+                <pre id="c-helm" class="code"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-nmr" class="tab-panel">
+          <div class="privacy-note">ブラウザ内完結：入力した NodeMemoryReport JSON は外部サーバーへ一切送信されません</div>
+          <div class="preset-row">
+            <button id="preset-sample" class="btn btn-sm" type="button">Stage 3 サンプル（混合 4 ノード）</button>
+            <button id="preset-bench" class="btn btn-sm" type="button">Stage 3 均一ベンチ（26〜31 Pod モデル）</button>
+            <label class="btn btn-sm" style="margin:0;">
+              JSON ファイルを読込 <input id="nmr-file" type="file" accept=".json,application/json" style="display:none;">
+            </label>
+          </div>
+
+          <div class="sim-grid">
+            <div>
+              <div class="field">
+                <label>kubectl get nmr -o json / 配列 JSON</label>
+                <textarea id="nmr-json" class="json-box" spellcheck="false"></textarea>
+                <div id="nmr-err" class="err-box"></div>
+              </div>
+              <div class="inline-2">
+                <div class="field">
+                  <label>ノード月額単価</label>
+                  <input id="n-price" type="number" min="0" step="0.5" value="6">
+                </div>
+                <div class="field">
+                  <label>通貨</label>
+                  <select id="n-cur">
+                    <option value="EUR">EUR</option>
+                    <option value="USD">USD</option>
+                    <option value="JPY">JPY</option>
+                  </select>
+                </div>
+              </div>
+              <div class="inline-2">
+                <div class="field">
+                  <label>RAM 予備 (%)</label>
+                  <input id="n-mem-res" type="number" min="0" max="100" step="1" value="5">
+                </div>
+                <div class="field">
+                  <label>swap 予備 (%)</label>
+                  <input id="n-swap-res" type="number" min="0" max="100" step="1" value="5">
+                </div>
+              </div>
+              <div class="inline-2">
+                <div class="field">
+                  <label>最大満員比率 (0〜1)</label>
+                  <input id="n-max-full" type="number" min="0" max="1" step="0.1" value="0.5">
+                </div>
+                <div class="field">
+                  <label>Score 満点枠数</label>
+                  <input id="n-score-slots" type="number" min="1" max="100" step="1" value="10">
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div class="kpi-grid">
+                <div class="kpi-box">
+                  <div class="lbl">節約ノード換算 (nodesSaved)</div>
+                  <div class="val" id="n-res-saved">-</div>
+                  <div class="sub" id="n-res-counted">-</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="lbl">月間推定節約額</div>
+                  <div class="val" id="n-res-money">-</div>
+                  <div class="sub" id="n-res-swap">-</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="lbl">空き枠合計 / 満員</div>
+                  <div class="val" id="n-res-slots">-</div>
+                  <div class="sub" id="n-res-full">-</div>
+                </div>
+              </div>
+
+              <div class="chart-box">
+                <div class="chart-title">ノード別の空き枠 (slots) と Extender Score (0〜10)</div>
+                <svg id="n-chart" class="chart-svg" viewBox="0 0 640 180" role="img" aria-label="ノード別空き枠とスコア"></svg>
+              </div>
+
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>ノード</th>
+                      <th>節約判定</th>
+                      <th>受入判定</th>
+                      <th class="num">空き枠</th>
+                      <th class="num">1 Pod MB</th>
+                      <th class="num">使用中 swap</th>
+                      <th class="num">台分</th>
+                      <th class="num">PSI full</th>
+                      <th class="num">Score</th>
+                      <th class="num">Pod</th>
+                    </tr>
+                  </thead>
+                  <tbody id="n-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="evidence" class="alt">
+    <div class="container">
+      <div class="section-head">
+        <h2>クラウド VM 実測エビデンス（すべて再現手順付き）</h2>
+        <p>CX23（RAM 4GB / swap 4GB / k3s LimitedSwap）での検証結果。うまくいかなかった比較追試（<code>--cold-aware</code>）も含めて公開しています。</p>
+      </div>
+      <div class="cards-grid">
+        <article class="info-card">
+          <h3>均一ベンチ：Pod 密度 +15%</h3>
+          <p>LimitedSwap のみでは 17 Pod 前後から詰まる 96Mi 負荷で、<code>--lend-swap</code> により <strong>26 → 30 Pod</strong> を OOM 0・p99 同等（29〜44ms）で達成。</p>
+          <a href="https://github.com/chikato222/mem-density/blob/main/docs/stage2-report.md" target="_blank" rel="noopener">段階2 レポートを見る →</a>
+        </article>
+        <article class="info-card">
+          <h3>満員 Taint による過密防止 E2E</h3>
+          <p>N=30 到達で自動付与した <code>NoSchedule</code> Taint により、32 Pod への超過投入時にも新規 2 Pod を Pending で抑止し既存 30 Pod を <strong>p99 30.50ms・OOM 0</strong> で保護。</p>
+          <a href="https://github.com/chikato222/mem-density/blob/main/docs/stage3-report.md" target="_blank" rel="noopener">段階3 レポートを見る →</a>
+        </article>
+        <article class="info-card">
+          <h3>混合負荷適応＆VAP 自ノード制限</h3>
+          <p><code>HOT_RATIO=0.4</code> 混合でも推定 1Pod 大きさが自動適応（N=36 まで収容・N=38 ブロック）。Standard Kubernetes <code>ValidatingAdmissionPolicy</code> で他ノード報告偽装を HTTP 422 拒否。</p>
+          <a href="https://github.com/chikato222/mem-density/blob/main/docs/adr/0015-cluster-controller.md" target="_blank" rel="noopener">ADR-0015 を見る →</a>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="quickstart">
+    <div class="container">
+      <div class="section-head">
+        <h2>5 分で導入（Helm Quickstart）</h2>
+        <p>初期設定では <code>controller</code> による Taint 書き込みは無効（dry-run）、<code>memd</code> の swap 貸し出し予備は安全な 20%（<code>0.2</code>）から始まります。</p>
+      </div>
+      <div class="cards-grid">
+        <div class="info-card">
+          <span class="step-num">STEP 1</span>
+          <h3>観測＋保守的貸出で導入</h3>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button" data-copy="qs-1">コピー</button>
+            <pre id="qs-1" class="code">helm install mem-density oci://ghcr.io/chikato222/charts/mem-density \
+  --version 0.1.0 -n mem-density --create-namespace \
+  --set controller.nodePriceMonth=6 --set controller.currency=EUR</pre>
+          </div>
+        </div>
+        <div class="info-card">
+          <span class="step-num">STEP 2</span>
+          <h3>内蔵ダッシュボードを確認</h3>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button" data-copy="qs-2">コピー</button>
+            <pre id="qs-2" class="code">kubectl get nmr
+kubectl -n mem-density port-forward svc/mem-density-controller 8080:8080</pre>
+          </div>
+        </div>
+        <div class="info-card">
+          <span class="step-num">STEP 3</span>
+          <h3>Taint・VAP・監視を有効化</h3>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button" data-copy="qs-3">コピー</button>
+            <pre id="qs-3" class="code">helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density \
+  --version 0.1.0 -n mem-density --reuse-values \
+  --set controller.applyTaints=true --set vap.enabled=true</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="safety" class="alt">
+    <div class="container">
+      <div class="section-head">
+        <h2>安全設計とフェイルオープン</h2>
+        <p>実験や本番導入でクラスタを壊さないためのガードレールを標準で組み込んでいます。</p>
+      </div>
+      <div class="cards-grid">
+        <div class="info-card">
+          <h3>停止・削除時の自動復元</h3>
+          <p><code>memd</code> は SIGTERM/SIGINT 時に全コンテナの <code>memory.swap.max</code> を元の上限へ復元。Helm 無効化／削除時は <code>post-upgrade</code>・<code>post-delete</code> フックが満員 Taint を解除します。</p>
+        </div>
+        <div class="info-card">
+          <h3>最大満員上限＆stale 解除</h3>
+          <p>クラスタ全体がスケジュール不能にならないよう同時満員は既定 50%（<code>maxFullFraction=0.5</code>）まで。報告が 120 秒途絶えると自動で <code>stale</code> 扱いとなり Taint が外れます。</p>
+        </div>
+        <div class="info-card">
+          <h3>最小権限＆64Mi 枠</h3>
+          <p>Extender（<code>POST /extender/prioritize</code>）は <code>ignorable: true</code>・同時接続制限付き。controller は非 root（UID 65534）・読み取り専用 FS・<code>nodes</code> 権限はオプトインです。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="container footer-row">
+    <span>mem-density — Apache License 2.0</span>
+    <span>
+      <a href="https://github.com/chikato222/mem-density" target="_blank" rel="noopener">Repository</a> ·
+      <a href="https://github.com/chikato222/mem-density/blob/main/docs/adr/0017-scheduler-extender-score.md" target="_blank" rel="noopener">Scheduler Extender ADR</a> ·
+      <a href="https://github.com/chikato222/mem-density/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>
+    </span>
+  </div>
+</footer>
+
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
