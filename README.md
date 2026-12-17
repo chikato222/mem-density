@@ -44,7 +44,8 @@ helm install mem-density ./charts/mem-density \
 
 - 段階 3 VM と同等の高密度設定（5% 予備）を試す場合は `--set memd.swapReserve=0.05` を指定してください（まず実測で余裕を確認してから下げることを推奨します）。
 - swap 貸し出しを行わず回収のみにしたい場合は `--set memd.lendSwap=false` を指定してください。
-- 非公開（Private）の GHCR からイメージを取得する場合は、`imagePullSecret` を作成して `--set 'global.imagePullSecrets[0].name=ghcr-pull-secret'` を指定してください。
+- 非公開（Private）リポジトリから初回リリースした場合、GHCR の 3 パッケージ（`mem-density-memd` / `mem-density-controller` / `charts/mem-density`）は既定で **Private** になります。認証なしで公開 OCI インストールを許可するには、リリース担当者が GitHub Packages 設定で 3 パッケージを 1 回だけ **Public** へ切り替えてください。
+- Private パッケージのまま取得する場合は、事前に `helm registry login ghcr.io` を実行し、さらにイメージ取得用の `imagePullSecret` を作成して `--set 'global.imagePullSecrets[0].name=ghcr-pull-secret'` を指定してください。
 
 ### 2. 節約額・空き枠・レポートを確認
 
