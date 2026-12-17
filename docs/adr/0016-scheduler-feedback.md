@@ -1,6 +1,6 @@
 # ADR-0016：スケジューラへの反映（第一歩：満員のノードに Pod を送らせない）
 
-- 状態：提案（2026-12-10）。計算と判定（dry-run）を作り、手元の `cargo test` と VM 実測（2026-12-17）で確かめた。実測で 1 枠ズレのキャリブレーション課題が判明したため、閾値調整のうえ第二歩（Taint 実装）へ進む
+- 状態：採用（2026-12-17）。第一歩のキャリブレーション（RAM 予備 `mem_reserve_pct` 既定 5% の導入）と第二歩（`--apply-taints` による Taint 付け外し・`clear-taints`）を実装し、VM 上の E2E 検証まで完了
 - 段階：3（後半）
 - 関連：[ADR-0015](0015-cluster-controller.md)（報告と節約額。この ADR は、その「未確定 5」を決める）、[ADR-0011](0011-swap-lending.md)（swap 貸し出し）、[段階2 レポート](../stage2-report.md)
 
@@ -31,7 +31,7 @@ kubelet にも「メモリが足りない」ときに付く Taint（`node.kubern
    ```
    使っている量   = (RAM − MemAvailable) + (swap 全体 − swap 空き)
    Pod 1 個の大きさ = 使っている量 ÷ Pod 数        （--pod-footprint-mb で固定もできる）
-   まだ置ける量   = MemAvailable + swap 空き − swap 全体 × 予備 5%
+   まだ置ける量   = MemAvailable + swap 空き −（RAM 全体 × 予備 5% ＋ swap 全体 × 予備 5%）
    空き枠        = まだ置ける量 ÷ Pod 1 個の大きさ（切り捨て）
    ```
    「Pod 1 個の大きさ」には k3s などシステムの分も割り込むので、少し大きめ（＝空き枠は少なめ、安全側）に出る。
@@ -47,10 +47,14 @@ kubelet にも「メモリが足りない」ときに付く Taint（`node.kubern
 4. **density-controller は判定をログと `/admit`・`/metrics` に出すだけ**（dry-run）。ノードには何も書かない。RBAC も変えない。
    `capped` が 0 でないときは「クラスタ全体で足りない。ノードを足す合図」になる。
 
-### 第二歩（VM で第一歩を確かめてから）：満員のノードに Taint を付ける
+### 第二歩（実装・E2E 検証済み）：満員のノードに Taint を付ける
 - 満員のノードに `mem-density.io/memory-full:NoSchedule` を付け、満員でなくなったら外す。
 - 既定のスケジューラのまま効く。Pod の書き換えも要らない。外せば元どおりになる。
-- そのとき決めること：RBAC（nodes の get/patch）、Taint の書き方（Node の `spec.taints` は配列ごと置き換わるので、読んでから resourceVersion 付きで書く）、memd の DaemonSet にこの Taint を許す toleration を足すこと。
+- 実装仕様（`crates/controller/src/taint.rs`・`deploy/controller.yaml`）：
+  - オプトイン方式（`--apply-taints` 指定時のみ書き込み、既定は dry-run のまま）。
+  - RBAC に `nodes` の最小権限（`get`, `list`, `patch`）を追加。`memd` は既存の `operator: Exists`、`density-controller` は `mem-density.io/memory-full:NoSchedule` の Toleration を付与。
+  - 既存の他 Taint を壊さないよう、`get` で最新の Node を読み、`resourceVersion` 付きの Merge Patch（空になったときは `taints: null`）で更新し、409 Conflict 時は最大 3 回リトライする。
+  - コントローラー起動時は Node 上の現在 Taint から `prev_full` を復元し、緊急時には `density-controller clear-taints` で一括解除できるようにした。
 
 ### その先（別の ADR）：空いているノードを選ばせる
 Taint は「送らない」しか言えない。「空き枠が多いノードを選ぶ」には Score が要る。候補は **スケジューラ extender**（HTTP で点数を返す。Rust で書ける）。
@@ -110,4 +114,10 @@ RAM 3.8GB・swap 4GB、Pod 1 個 235MB、システム約 500MB、RAM の残り�
 - 均一ベンチ（`96Mi`）で N=26→31 をスイープした結果、N=26〜30 は全合格（p99 29.4〜44.1ms）、N=31 で API 不応答・不合格となり、30 Pod 天井を再確認した。
 - **未確定 1（空き枠 `slots` の一致度）**：N=26→30 の定常 `slots` は `5 → 3〜4 → 3 → 2 → 1` となり、**30 Pod 定常時でも `slots = 1`（`raw ≈ 1.77`）が残って `no-slots` にならなかった**（一斉起動の PSI スパイクによる `holding` で偶然 `full=true` を保ったが、緩やかな増設では 31 個目を通す恐れがある）。
   - 原因：① `nmr.pods` にシステム Pod 7 個が含まれ 1Pod 推定が `~199MB` に希釈されること、② `headroom` が `MemAvailable = 0` まで使える前提のため、カーネルが維持する最低余裕（~150–200MB）分が楽観側に出ること。
-- **未確定 2（閾値調整の検証）**：実測スナップショットに対する `simulate` 感度分析では、`--swap-reserve-pct` を `5` → **`10`** に上げるだけで N=26〜30 の `slots` が `4 → 3 → 2 → 1 → 0` となり、30 Pod で確実に `no-slots`（満員）になることを確認した。第二歩（Taint 実装）の前に既定値・計算式の調整を行う。
+- **未確定 2（閾値調整の検証）**：実測スナップショットに対する `simulate` 感度分析から、RAM 全体の 5%（`mem_reserve_pct = 5.0`、約 200MB）を `swap_reserve_pct = 5.0` に加えて差し引くように見直したところ、N=26〜30 の `slots` が `4 → 3 → 2 → 1 → 0` となり、30 Pod で確実に `no-slots`（満員）になることを確認した（テスト `real_vm_sweep_stops_at_thirty_pods`）。
+
+### 3. 第二歩（`--apply-taints`）の実装と E2E 検証（2026-12-17、詳細：[lab/stage3/results-2026-12-17-taint.md](../../lab/stage3/results-2026-12-17-taint.md)）
+- ローカル・VM で `cargo clippy --all-targets -- -D warnings` 警告 0、`cargo test` 全 73 件合格。
+- VM 上の段階増設（N=28→29→30）では `slots` が `2 → 1 → 0` と推移し、N=30 到達時に `reason: "no-slots"` で `mem-density.io/memory-full:NoSchedule` が自動付与された（p99 `49.95ms`, errors `0`）。
+- N=32 へ超過投入しても新規 2 Pod は `Pending`（`had untolerated taint`）で止まり、既存 30 Pod は `p99 30.50ms`・`errors 0`・`OOM 0` で保護された。
+- スケールダウン時は N=29（`slots=1`, `holding`）で Taint を維持し、N=28（`slots=2`, `open`）で自動解除、続く N=29 再増設も即完了。`clear-taints` サブコマンドによる一括解除も確認済み。
