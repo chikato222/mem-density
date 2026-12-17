@@ -4,7 +4,7 @@
 - **ブランチ**: `feat/launch-a-b-ui-simulator`（`feat/launch-p0-packaging` からのスタック分岐）
 - **技術スタック**: `Rust / HTML / CSS / Vanilla JS / GitHub Actions`
 - **作成日**: `2026-12-17`
-- **ステータス**: `In Progress`
+- **ステータス**: `In Review`
 
 ---
 
@@ -12,10 +12,10 @@
 
 P0（配布基盤）の上に、ローンチ直後に価値が一目で伝わり実クラスタでも使える **案 A（controller 内蔵 Web UI ダッシュボード）** と **案 B（公開向け LP ＋ 節約額シミュレーター Web アプリ）** を実装する。
 
-- [ ] **案 A**：`density-controller` に `GET /api/state` と刷新した単一ファイル HTML ダッシュボード UI（`include_str!`）を追加し、`simulate FILE --html` でも同一ダッシュボードを出力できること
-- [ ] **案 A 安全性**：`X-Content-Type-Options: nosniff`・`Content-Security-Policy`・`Referrer-Policy: no-referrer` を付与し、スクリプト埋め込み JSON エスケープ・HTML エスケープ・`textContent`/`createElement` ベース描画で XSS を防ぐこと（Cargo 依存・`Cargo.lock` 変更なし）
-- [ ] **案 B**：`site/` に依存なし静的 Web アプリ（LP ＋ クラスタ規模試算 ＋ `kubectl get nmr -o json` ブラウザ内シミュレーター）を構築し、Rust `report` クレートとの 1:1 計算一致を `node site/engine.test.js` で自動検証すること
-- [ ] **配布・CI 統合**：`.github/workflows/pages.yml`（GitHub Pages デプロイ、全 Action SHA 固定）と `.harness/check.sh` 統合および `README.md` 更新が完了し、全チェックが PASS すること
+- [x] **案 A**：`density-controller` に `GET /api/state` と刷新した単一ファイル HTML ダッシュボード UI（`include_str!`）を追加し、`simulate FILE --html` でも同一ダッシュボードを出力できること
+- [x] **案 A 安全性**：`X-Content-Type-Options: nosniff`・`Content-Security-Policy`・`Referrer-Policy: no-referrer` を付与し、スクリプト埋め込み JSON エスケープ・HTML エスケープ・`textContent`/`createElement` ベース描画で XSS を防ぐこと（Cargo 依存・`Cargo.lock` 変更なし）
+- [x] **案 B**：`site/` に依存なし静的 Web アプリ（LP ＋ クラスタ規模試算 ＋ `kubectl get nmr -o json` ブラウザ内シミュレーター）を構築し、Rust `report` クレートとの 1:1 計算一致を `node site/engine.test.js` で自動検証すること
+- [x] **配布・CI 統合**：`.github/workflows/pages.yml`（GitHub Pages デプロイ、全 Action SHA 固定）と `.harness/check.sh` 統合および `README.md` 更新が完了し、全チェックが PASS すること
 
 ---
 
@@ -65,23 +65,23 @@ P0（配布基盤）の上に、ローンチ直後に価値が一目で伝わり
 ### M1: 案 A（`density-controller` Web UI ダッシュボード・`/api/state`）
 - **想定コミット**: `feat(M1): upgrade density-controller Web UI dashboard and add /api/state`
 - **完了条件**:
-  - [ ] `ui.rs`・`assets/dashboard.html`・`http.rs`・`main.rs` が実装され `Cargo.lock` が無変更であること
-  - [ ] `cargo test --workspace`（XSS / CSP / `/api/state` / `GET /` テスト含む）と `cargo build --release --locked`・`simulate --html` が PASS すること
-  - [ ] `./.harness/check.sh` が PASS すること
+  - [x] `ui.rs`・`assets/dashboard.html`・`http.rs`・`main.rs` が実装され `Cargo.lock` が無変更であること
+  - [x] `cargo test --workspace`（XSS / CSP / `/api/state` / `GET /` テスト含む）と `cargo build --release --locked`・`simulate --html` が PASS すること
+  - [x] `./.harness/check.sh` が PASS すること
 
 ### M2: 案 B（製品 LP ＋ 節約額シミュレーター Web アプリ `site/`）
 - **想定コミット**: `feat(M2): add product landing page and interactive savings simulator web app`
 - **完了条件**:
-  - [ ] `site/engine.js` が `report` クレートと一致し、`node site/engine.test.js` が全合格すること
-  - [ ] クラスタ構成試算＋`kubectl get nmr -o json` 実測試算＋実測エビデンス＋5 分 Quickstart が揃い、`innerHTML` 非使用で XSS 安全であること
-  - [ ] `./.harness/check.sh` が PASS すること
+  - [x] `site/engine.js` が `report` クレートと一致し、`node site/engine.test.js` が全合格すること
+  - [x] クラスタ構成試算＋`kubectl get nmr -o json` 実測試算＋実測エビデンス＋5 分 Quickstart が揃い、`innerHTML` 非使用で XSS 安全であること
+  - [x] `./.harness/check.sh` が PASS すること
 
 ### M3: GitHub Pages・CI/ハーネス統合・README 更新
 - **想定コミット**: `infra(M3): add GitHub Pages workflow, simulator parity tests, and update docs`
 - **完了条件**:
-  - [ ] `.github/workflows/pages.yml`（全 Action SHA 固定）と `.harness/check.sh` / `ci.yml` への統合が完了していること
-  - [ ] `README.md` がダッシュボード UI・`simulate --html`・`site/` シミュレーターを反映していること
-  - [ ] `./.harness/check.sh` 全項目・`node site/engine.test.js`・`cargo build --release --locked` が PASS すること
+  - [x] `.github/workflows/pages.yml`（全 Action SHA 固定）と `.harness/check.sh` / `ci.yml` への統合が完了していること
+  - [x] `README.md` がダッシュボード UI・`simulate --html`・`site/` シミュレーターを反映していること
+  - [x] `./.harness/check.sh` 全項目・`node site/engine.test.js`・`cargo build --release --locked` が PASS すること
 
 ---
 

@@ -5,24 +5,27 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT_DIR"
 
-echo "==> [1/7] cargo clippy (workspace)"
+echo "==> [1/8] cargo clippy (workspace)"
 (cd agent && cargo clippy --workspace --all-targets -- -D warnings)
 
-echo "==> [2/7] cargo test (workspace)"
+echo "==> [2/8] cargo test (workspace)"
 (cd agent && cargo test --workspace)
 
-echo "==> [3/7] density-controller simulate smoke checks"
+echo "==> [3/8] density-controller simulate smoke checks"
 (cd agent && cargo run -q -p density-controller -- simulate ../lab/stage3/sample-reports.json --node-price-month 6 >/dev/null)
 MODEL_OUT="$(cd agent && cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports.json)"
 grep -qE '^bench-26pods[[:space:]]+-[[:space:]]+open[[:space:]]+3[[:space:]]+.*3/10' <<<"$MODEL_OUT"
 grep -qE '^bench-29pods[[:space:]]+[^[:space:]]+[[:space:]]+no-slots[[:space:]]+0[[:space:]]+.*0/10' <<<"$MODEL_OUT"
+SIM_HTML="$(cd agent && cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports.json --html)"
+grep -q '<!DOCTYPE html>' <<<"$SIM_HTML"
+grep -q 'id="initial-state"' <<<"$SIM_HTML"
 
-echo "==> [4/7] JSON syntax validation"
+echo "==> [4/8] JSON syntax validation"
 while IFS= read -r jf; do
   python3 -m json.tool "$jf" >/dev/null
 done < <(git ls-files --cached --others --exclude-standard 'deploy/*.json' 'deploy/**/*.json' 'lab/stage3/*.json')
 
-echo "==> [5/7] Shell syntax & script shellcheck"
+echo "==> [5/8] Shell syntax & script shellcheck"
 while IFS= read -r sf; do
   bash -n "$sf"
 done < <(git ls-files --cached --others --exclude-standard '*.sh')
@@ -30,7 +33,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   shellcheck .harness/check.sh deploy/monitoring/check-promrules.sh
 fi
 
-echo "==> [6/7] Helm chart lint & template matrix"
+echo "==> [6/8] Helm chart lint & template matrix"
 if command -v helm >/dev/null 2>&1; then
   helm lint charts/mem-density
   helm lint charts/mem-density \
@@ -77,7 +80,16 @@ else
   echo "WARN: helm not found; skipping Helm chart checks." >&2
 fi
 
-echo "==> [7/7] Repo file secret-pattern scan"
+echo "==> [7/8] Simulator engine 1:1 parity tests"
+if command -v node >/dev/null 2>&1; then
+  node --check site/engine.js
+  node --check site/app.js
+  node site/engine.test.js
+else
+  echo "WARN: node not found; skipping simulator parity tests." >&2
+fi
+
+echo "==> [8/8] Repo file secret-pattern scan"
 SECRET_PATTERN='BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}'
 DENY_FILE="${MEM_DENSITY_DENY_PATTERNS_FILE:-$HOME/.config/mem-density/deny-patterns}"
 if [[ -f "$DENY_FILE" ]]; then

@@ -45,6 +45,12 @@ jobs:
       - name: Run repository harness checks
         run: ./.harness/check.sh
 
+      - name: Run simulator parity tests explicitly
+        run: |
+          node --check site/engine.js
+          node --check site/app.js
+          node site/engine.test.js
+
       - name: Verify locked release binary build
         run: |
           cd agent
