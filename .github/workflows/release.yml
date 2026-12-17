@@ -1,3 +1,7 @@
+# Note: When publishing from a private repository, GHCR creates new packages
+# (`mem-density-memd`, `mem-density-controller`, `charts/mem-density`) as Private by default.
+# After the first release, switch all three packages to Public once in GitHub Packages settings
+# so external users can run `helm install oci://ghcr.io/<owner>/charts/mem-density` without auth.
 name: Release Images & Helm Chart
 
 on:
@@ -248,6 +252,17 @@ jobs:
           helm package charts/mem-density --version "$VERSION" --app-version "$VERSION" -d dist
           CHART_TGZ="dist/mem-density-${VERSION}.tgz"
           helm push "$CHART_TGZ" "$CHART_OCI"
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### GHCR Package Visibility Reminder"
+              echo ""
+              echo "If this repository is Private or this is the first release, GHCR creates new packages as **Private** by default. Switch these three packages to **Public** once in GitHub Packages settings so external users can pull without authentication:"
+              echo "- \`ghcr.io/${OWNER_LOWER}/mem-density-memd\`"
+              echo "- \`ghcr.io/${OWNER_LOWER}/mem-density-controller\`"
+              echo "- \`ghcr.io/${OWNER_LOWER}/charts/mem-density\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           if [[ "$REF" == refs/tags/v* ]]; then
             TAG="$REF_NAME"

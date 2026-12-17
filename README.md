@@ -44,7 +44,8 @@ helm install mem-density ./charts/mem-density \
 
 - 段階 3 VM と同等の高密度設定（5% 予備）を試す場合は `--set memd.swapReserve=0.05` を指定してください（まず実測で余裕を確認してから下げることを推奨します）。
 - swap 貸し出しを行わず回収のみにしたい場合は `--set memd.lendSwap=false` を指定してください。
-- 非公開（Private）の GHCR からイメージを取得する場合は、`imagePullSecret` を作成して `--set 'global.imagePullSecrets[0].name=ghcr-pull-secret'` を指定してください。
+- 非公開（Private）リポジトリから初回リリースした場合、GHCR の 3 パッケージ（`mem-density-memd` / `mem-density-controller` / `charts/mem-density`）は既定で **Private** になります。認証なしで公開 OCI インストールを許可するには、リリース担当者が GitHub Packages 設定で 3 パッケージを 1 回だけ **Public** へ切り替えてください。
+- Private パッケージのまま取得する場合は、事前に `helm registry login ghcr.io` を実行し、さらにイメージ取得用の `imagePullSecret` を作成して `--set 'global.imagePullSecrets[0].name=ghcr-pull-secret'` を指定してください。
 
 ### 2. 節約額・空き枠・レポートを確認
 
@@ -57,7 +58,13 @@ kubectl -n mem-density port-forward svc/mem-density-controller 8080:8080
 curl -s http://localhost:8080/summary
 ```
 
-ブラウザで `http://localhost:8080/` を開くと、ノード別の節約台数・空き枠（`slots`）・PSI・Extender スコアを確認できます。
+ブラウザで `http://localhost:8080/` を開くと、内蔵 Web ダッシュボード（フィルタ・検索・単価試算・自動更新付き）でノード別の節約台数・空き枠（`slots`）・PSI・Extender スコアを確認できます。`/api/state` で同等の JSON スナップショットも取得でき、ローカルのレポート JSON から単一ファイル HTML を出力することも可能です：
+
+```bash
+cd agent && cargo run -p density-controller -- simulate ../lab/stage3/bench-model-reports.json --html > dashboard.html
+```
+
+> 導入前にブラウザだけで削減ノード数・月額節約額や手元の `kubectl get nmr -o json` を試算したい場合は、[site/index.html](site/index.html)（GitHub Pages 公開対応・外部送信なしの静的 Web アプリ）を開いて確認できます。
 
 ### 3. 本番・制御オプションの有効化
 
@@ -108,12 +115,13 @@ helm uninstall mem-density --namespace mem-density
 1. ノードエージェント MVP（cgroup v2 操作のみ） ← 完了（メモリ 8〜13% 減・26 Pod、[完了レポート](docs/stage1-report.md)）
 2. 学習型ポリシー & swap 貸し出し ← 完了（96Mi 最大 Pod 数 `26 → 30` +15%、[段階2 レポート](docs/stage2-report.md)）
 3. クラスタコントローラー・節約額・Taint・Extender Score ← 完了（[段階3 レポート](docs/stage3-report.md)、[ADR-0015](docs/adr/0015-cluster-controller.md)、[ADR-0016](docs/adr/0016-scheduler-feedback.md)、[ADR-0017](docs/adr/0017-scheduler-extender-score.md)）
-4. ローンチ基盤（P0：CI / GHCR マルチアーキ公開 / Helm Chart / NetworkPolicy / Quickstart） ← 整備済み
+4. ローンチ基盤（P0：CI / GHCR マルチアーキ公開 / Helm Chart / NetworkPolicy / Quickstart）＆Web ダッシュボード・シミュレーター（案 A・案 B） ← 整備済み
 
 ## フォルダ構成
 
 - `charts/mem-density/` … 本番導入用 Helm Chart（[values.yaml](charts/mem-density/values.yaml)）
 - `agent/` … Rust ワークスペース（`memd`・`density-controller`・`cgroupfs`・`policy`・`report`、マルチステージ [Dockerfile](agent/Dockerfile)）
+- `site/` … 製品ランディングページ＆節約額シミュレーター（[index.html](site/index.html)・Rust 1:1 パリティ検証 [engine.test.js](site/engine.test.js)、GitHub Pages 対応）
 - `deploy/` … 生 YAML / CRD / VAP / NetworkPolicy / Extender 設定 / Grafana・Prometheus 定義
 - `docs/` … [実装計画 (PLAN)](docs/PLAN.md)・完了レポート・設計判断の記録（ADR 0001〜0017）
 - `lab/` … クラウド VM 構築（`lab/cloud/`）と各スプリントの実験手順・実測結果

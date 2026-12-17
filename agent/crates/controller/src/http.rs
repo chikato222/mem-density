@@ -3,6 +3,7 @@
 //! kube-scheduler が POST する `/extender/prioritize` のリクエストボディを受け取るため、
 //! ヘッダ＋ボディ（`Content-Length` および `Transfer-Encoding: chunked`）を最大 1 MiB・2 秒タイムアウトで境界付き読み取りする。
 
+use crate::ui::{build_state, state_to_json, DashboardState};
 use report::admit::{plan_to_prometheus, Plan};
 use report::score::{prioritize, ExtenderArgs, ScoreConfig};
 use report::{to_prometheus, Summary};
@@ -28,7 +29,7 @@ pub trait ControllerView: Send + Sync {
     fn apply_taints(&self) -> bool;
     fn taint_sync_errors(&self) -> usize;
     fn score_config(&self) -> &ScoreConfig;
-    fn render_html(&self, s: &Summary, p: &Plan) -> String;
+    fn render_html(&self, state: &DashboardState) -> String;
 }
 
 /// HTTP サーバーの共有状態（接続ごとに `Arc` で共有）。
@@ -58,6 +59,12 @@ impl<V: ControllerView> HttpServer<V> {
 
     pub fn extender_stats(&self) -> (u64, u64) {
         (self.extender_requests.load(Ordering::Relaxed), self.extender_errors.load(Ordering::Relaxed))
+    }
+
+    pub fn dashboard_state(&self) -> DashboardState {
+        let (s, p) = self.view.snapshot();
+        let (reqs, errs) = self.extender_stats();
+        build_state(s, p, self.view.score_config(), self.view.apply_taints(), self.view.taint_sync_errors(), reqs, errs)
     }
 }
 
@@ -123,11 +130,17 @@ async fn handle_connection<V: ControllerView>(mut sock: TcpStream, state: &HttpS
 }
 
 async fn write_http_response(mut sock: TcpStream, resp: &HttpResp, write_timeout: Duration) {
+    let extra_headers = if resp.ctype.starts_with("text/html") {
+        "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
+    } else {
+        ""
+    };
     let wire = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\n{}Connection: close\r\n\r\n",
         resp.status,
         resp.ctype,
-        resp.body.len()
+        resp.body.len(),
+        extra_headers
     );
     // 未読の受信データがカーネルに残ったまま close() すると TCP RST が飛ぶため、
     // 到着済みバイトを捨ててから書き込み + FIN 送信（shutdown）を行う
@@ -219,10 +232,13 @@ fn dispatch<V: ControllerView>(req: &ParsedRequest, state: &HttpServer<V>) -> Ht
             let (_, p) = state.view.snapshot();
             HttpResp::ok("application/json", serde_json::to_string(&p).unwrap_or_default())
         }
-        "/" | "/index.html" => {
-            let (s, p) = state.view.snapshot();
-            HttpResp::ok("text/html; charset=utf-8", state.view.render_html(&s, &p))
+        "/api/state" => {
+            if req.method != "GET" {
+                return HttpResp::json_error("405 Method Not Allowed", "GET のみ受け付けます");
+            }
+            HttpResp::ok("application/json", state_to_json(&state.dashboard_state()))
         }
+        "/" | "/index.html" => HttpResp::ok("text/html; charset=utf-8", state.view.render_html(&state.dashboard_state())),
         _ => HttpResp::json_error("404 Not Found", "不明なパスです"),
     }
 }
@@ -380,8 +396,8 @@ mod tests {
         fn score_config(&self) -> &ScoreConfig {
             &self.score_cfg
         }
-        fn render_html(&self, _s: &Summary, _p: &Plan) -> String {
-            "<html>ok</html>".into()
+        fn render_html(&self, state: &DashboardState) -> String {
+            crate::ui::render_dashboard(state, "mock fallback")
         }
     }
 
@@ -523,6 +539,32 @@ mod tests {
         let (head, body) = send_raw(addr, &[b"GET /healthz HTTP/1.1\r\n\r\n"]).await;
         assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
         assert_eq!(body, "ok\n");
+    }
+
+    #[tokio::test]
+    async fn api_state_and_root_html_return_expected_payload_and_security_headers() {
+        let srv = sample_server();
+        let addr = spawn_test_server(srv).await;
+
+        let (head, body) = send_raw(addr, &[b"GET /api/state HTTP/1.1\r\n\r\n"]).await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["summary"]["nodesReporting"], 2);
+        assert_eq!(v["plan"]["slotsOpen"], 12);
+        assert_eq!(v["controller"]["applyTaints"], true);
+        assert_eq!(v["scores"].as_array().unwrap().len(), 3);
+
+        let (head, _) = send_raw(addr, &[b"POST /api/state HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"]).await;
+        assert!(head.starts_with("HTTP/1.1 405 Method Not Allowed"), "{head}");
+
+        let (head, html) = send_raw(addr, &[b"GET / HTTP/1.1\r\n\r\n"]).await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
+        assert!(head.contains("Content-Security-Policy:"), "{head}");
+        assert!(head.contains("Referrer-Policy: no-referrer"), "{head}");
+        assert!(html.contains("<!DOCTYPE html>"), "{html}");
+        assert!(html.contains("id=\"initial-state\""), "{html}");
     }
 
     fn extract_memdensity_identifiers(text: &str) -> Vec<String> {
