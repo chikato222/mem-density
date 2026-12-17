@@ -121,6 +121,13 @@ cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports
 ## VM で確かめたこと（2026-12-17）
 1. 均一ベンチ（26〜31 Pod）で `nodesSaved`（N=30 で `0.128〜0.139`）と PSI 5% 境界を確認（[results-2026-12-17.md](results-2026-12-17.md)）。
 2. 実測に基づき `mem_reserve_pct`（既定 `5%`）を追加して `--apply-taints` と `clear-taints` を実装し、段階増設（N=30 で自動 Taint・N=32 で Pending ブロック＆既存 30 Pod 保護）→ ヒステリシス維持 → 自動解除までの E2E を完了（[results-2026-12-17-taint.md](results-2026-12-17-taint.md)）。
+3. [deploy/vap-nmr-self-node.yaml](../../deploy/vap-nmr-self-node.yaml) で自ノード限定書き込み VAP を検証（[results-2026-12-17-vap.md](results-2026-12-17-vap.md)）、混合ワークロード（`HOT_RATIO=0.4`）で `--apply-taints` 動作を確認（[results-2026-12-17-mixed-taint.md](results-2026-12-17-mixed-taint.md)）。まとめは [docs/stage3-report.md](../../docs/stage3-report.md)。
+
+### 追加マニフェスト・監視・Extender（[ADR-0017](../../docs/adr/0017-scheduler-extender-score.md)）
+- 自ノード限定 VAP：[deploy/vap-nmr-self-node.yaml](../../deploy/vap-nmr-self-node.yaml)
+- Scheduler Extender 設定例：[deploy/scheduler-extender-config.yaml](../../deploy/scheduler-extender-config.yaml)（`POST /extender/prioritize`）
+- コンテナイメージ版（`agent/Dockerfile`）：[deploy/image/memd.yaml](../../deploy/image/memd.yaml)・[deploy/image/controller.yaml](../../deploy/image/controller.yaml)
+- Grafana / Prometheus 定義：[deploy/monitoring/grafana-dashboard.json](../../deploy/monitoring/grafana-dashboard.json)・[deploy/monitoring/prometheus-rules.yaml](../../deploy/monitoring/prometheus-rules.yaml)
 
 ### `--apply-taints` の試しかたと緊急解除
 ```bash
