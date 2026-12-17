@@ -1,0 +1,80 @@
+# コンテナイメージ版 memd DaemonSet（C2：hostPath /opt/memd を使わない自己完結マニフェスト）。
+# 先にイメージをビルド・Push し、必要に応じてイメージタグを差し替える：
+#   docker build -f agent/Dockerfile --target memd -t ghcr.io/chikato222/mem-density-memd:0.1.0 agent
+# 併せて CRD（deploy/crd-nodememoryreport.json）と自ノード限定 VAP（deploy/vap-nmr-self-node.yaml）を適用すること。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mem-density
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: memd
+  namespace: mem-density
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: memd
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # 自ノード以外の NodeMemoryReport 書き換えを防ぐため、deploy/vap-nmr-self-node.yaml を併用する
+  - apiGroups: ["mem-density.io"]
+    resources: ["nodememoryreports"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: memd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: memd
+subjects:
+  - kind: ServiceAccount
+    name: memd
+    namespace: mem-density
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: memd
+  namespace: mem-density
+  labels: {app: memd}
+spec:
+  selector:
+    matchLabels: {app: memd}
+  template:
+    metadata:
+      labels: {app: memd}
+    spec:
+      serviceAccountName: memd
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: memd
+          image: ghcr.io/chikato222/mem-density-memd:0.1.0
+          args: ["run", "--root", "/host/cgroup", "--exclude-ns", "mem-density", "--lend-swap", "--report"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
+          securityContext:
+            # /host/cgroup の memory.reclaim / memory.swap.max 書き込みに必要
+            privileged: true
+            readOnlyRootFilesystem: true
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: cgroup, mountPath: /host/cgroup}
+            - {name: state, mountPath: /run/mem-density}
+      volumes:
+        - name: cgroup
+          hostPath: {path: /sys/fs/cgroup, type: Directory}
+        - name: state
+          hostPath: {path: /run/mem-density, type: DirectoryOrCreate}

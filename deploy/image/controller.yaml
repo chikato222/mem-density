@@ -1,0 +1,89 @@
+# コンテナイメージ版 density-controller（C2：hostPath /opt/memd を使わない自己完結マニフェスト）。
+# 先にイメージをビルド・Push し、必要に応じてイメージタグを差し替える：
+#   docker build -f agent/Dockerfile --target controller -t ghcr.io/chikato222/mem-density-controller:0.1.0 agent
+# 先に deploy/crd-nodememoryreport.json を適用すること。既定は dry-run。Taint を付ける場合は "--apply-taints" を足す。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: density-controller
+  namespace: mem-density
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: density-controller
+rules:
+  - apiGroups: ["mem-density.io"]
+    resources: ["nodememoryreports"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: density-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: density-controller
+subjects:
+  - kind: ServiceAccount
+    name: density-controller
+    namespace: mem-density
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: density-controller
+  namespace: mem-density
+  labels: {app: density-controller}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: density-controller}
+  template:
+    metadata:
+      labels: {app: density-controller}
+    spec:
+      serviceAccountName: density-controller
+      tolerations:
+        - key: mem-density.io/memory-full
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: controller
+          image: ghcr.io/chikato222/mem-density-controller:0.1.0
+          args: ["run", "--listen", "0.0.0.0:8080", "--node-price-month", "6", "--currency", "EUR"]
+          ports:
+            - {name: http, containerPort: 8080}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: density-controller
+  namespace: mem-density
+  labels: {app: density-controller}
+spec:
+  selector: {app: density-controller}
+  ports:
+    - {name: http, port: 8080, targetPort: http}

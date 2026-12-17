@@ -106,3 +106,4 @@
 - **未確定 2（PSI full 5% ライン）**：合格回（p99 29.4〜44.1ms）の負荷中 PSI full 最大は `0.00〜3.90%` ですべて `counted`、破綻した N=31 は `29〜62%` に急騰し `pressured` で除外された。ただし一斉起動直後の 60〜90 秒は一時的に `pressured` になる。
 - **安全装置**：N=31 で API が不応答になった際、memd の 3 秒書き込みタイムアウト保護（`report_error`）が実動作し、本業（回収・貸し出し）が API 待ちで停止しないことを確認。
 - **未確定 3（権限絞り込み・VAP）**：`deploy/vap-nmr-self-node.yaml`（[検証結果](../../lab/stage3/results-2026-12-17-vap.md)）を k3s に適用し、Pod SA トークンの `authentication.kubernetes.io/node-name` クレームと `metadata.name` / `spec.nodeName` の一致強制を検証。`memd` の定期報告は正常に継続し、他ノード名 CREATE および `spec.nodeName` 偽装 PATCH はともに HTTP 422（VAP 拒否）でブロックされた。
+- **未確定 6（コンテナイメージ化・C2）**：マルチステージ [agent/Dockerfile](../../agent/Dockerfile) と `/opt/memd/` の hostPath に依存しない自己完結マニフェスト（[deploy/image/memd.yaml](../../deploy/image/memd.yaml)・[deploy/image/controller.yaml](../../deploy/image/controller.yaml)）を追加し、複数ノード展開に向けた配布経路を用意した（ローカルでの `cargo build --release --locked` は確認済み、コンテナイメージのビルド・クラスタ配備は未実施）。
