@@ -1,0 +1,62 @@
+name: Bug Report
+description: 不具合・想定外の挙動を報告する（セキュリティ脆弱性は SECURITY.md の非公開窓口へ）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        セキュリティ脆弱性は公開 Issue に投稿せず、[Security Advisories](https://github.com/chikato222/mem-density/security/advisories/new) からご報告ください。
+        ログや `NodeMemoryReport` を貼る際は、機密情報や社内ホスト名等をマスクしてください。
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: 対象コンポーネント
+      options:
+        - memd (ノードエージェント)
+        - density-controller (コントローラー / Extender / Web UI)
+        - Helm Chart (charts/mem-density)
+        - Simulator / LP (site/)
+        - Documentation / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 発生した現象
+      description: 何が起きたか・本来どう動くべきだったかを簡潔に記載してください。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      placeholder: |
+        1. helm install mem-density ...
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 実行環境
+      description: 該当する項目を記入してください。
+      placeholder: |
+        - mem-density version / chart version:
+        - Kubernetes distribution & version (e.g. k3s v1.37.x):
+        - Linux kernel version (`uname -r`):
+        - cgroup v2 & swapBehavior (`LimitedSwap` / zswap):
+        - Helm values overrides (e.g. `applyTaints`, `vap.enabled`, `swapReserve`):
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: ログ・`kubectl get nmr` 出力（任意）
+      description: 秘密情報・IP アドレス等はマスクした上で貼り付けてください。
+      render: shell

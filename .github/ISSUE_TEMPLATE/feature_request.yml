@@ -1,0 +1,26 @@
+name: Feature Request
+description: 新機能・改善・検証シナリオの提案
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 解決したい課題・ユースケース
+      description: どのようなクラスタ構成・ワークロードで困っているかを記載してください。
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 提案内容
+      description: 期待する挙動・設定項目・API 等の案があれば記載してください。
+    validations:
+      required: true
+
+  - type: textarea
+    id: safety
+    attributes:
+      label: 安全性・運用上の懸念（任意）
+      description: RBAC 権限・既定値・OOM リスク・フェイルオープン挙動への影響があれば記載してください。

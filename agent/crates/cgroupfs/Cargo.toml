@@ -4,3 +4,5 @@ description = "cgroup v2 のファイルを読み書きする小さなライブ�
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true

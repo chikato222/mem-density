@@ -1,6 +1,11 @@
 # mem-density
 
+[![CI](https://github.com/chikato222/mem-density/actions/workflows/ci.yml/badge.svg)](https://github.com/chikato222/mem-density/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
 Kubernetes ノードのメモリ密度を高め、同じハードウェア上でより多くの Pod を安全に動かすための Rust 製ノードエージェント（`memd`）＆クラスタコントローラー（`density-controller`）です。
+
+> **現在のステータス（`v0.1.0` Preview / Experimental）**: 単一ノード k3s VM（Hetzner CX23）でのベンチマーク・Taint E2E・VAP 検証、および本番導入用 Helm Chart・CI・内蔵 Web UI・シミュレーターの整備が完了しています。実運用へ投入する前に下記の「現在の制限事項・既知の前提」もご確認ください。
 
 標準の Kubernetes `NodeSwap`（`LimitedSwap`）だけでは難しかった **「どの Pod のどのメモリを、いつ・どこまで安全に swap へ貸し出すか」** と **「満員ノードへの新規配置抑止・ノード別空き枠スコア・月額節約額の可視化」** を組み合わせて提供します。
 
@@ -64,7 +69,7 @@ curl -s http://localhost:8080/summary
 cd agent && cargo run -p density-controller -- simulate ../lab/stage3/bench-model-reports.json --html > dashboard.html
 ```
 
-> 導入前にブラウザだけで削減ノード数・月額節約額や手元の `kubectl get nmr -o json` を試算したい場合は、[site/index.html](site/index.html)（GitHub Pages 公開対応・外部送信なしの静的 Web アプリ）を開いて確認できます。
+> 導入前にブラウザだけで削減ノード数・月額節約額や手元の `kubectl get nmr -o json` を試算したい場合は、[節約額シミュレーター（GitHub Pages）](https://chikato222.github.io/mem-density/) またはローカルの [site/index.html](site/index.html)（外部送信なしの静的 Web アプリ）を開いて確認できます。
 
 ### 3. 本番・制御オプションの有効化
 
@@ -109,6 +114,13 @@ helm uninstall mem-density --namespace mem-density
 - **フェイルセーフと自動復旧**：`memd` 停止時や報告が 120 秒以上途絶えたノードは `stale` 扱いとなり Taint が外れ、通常の Kubernetes 挙動へ戻ります。Scheduler Extender も `ignorable: true`・2 秒タイムアウトでスケジュール停止を防ぎます。
 - **最小権限とコンテナ隔離**：`density-controller` は非 root（UID `65534`）・読み取り専用ルート FS・Capability 全削除・同時接続上限付きで動作し、フック用一時 RBAC も成功・失敗を問わず削除されます。
 
+## 現在の制限事項・既知の前提（v0.1.0）
+
+- **実測検証の範囲**：ここまでの実機 E2E 検証は主に単一ノード k3s VM（Hetzner CX23: RAM 4GB / swap 4GB / `LimitedSwap`）と合成ベンチマーク（均一・混合負荷）で実施しています。複数ノードでの Scheduler Extender 実配置 E2E・Helm Chart の実クラスタ E2E・実ワークロード（AI エージェント実体等）での再評価は後続（P1）課題です。
+- **Leader Election 未実装**：`controller.applyTaints=true` の場合、`controller.replicas` は `1` 固定です（2 以上は Helm テンプレート側で拒否されます）。
+- **`memd` の特権要件**：`/host/cgroup` の `memory.reclaim` / `memory.swap.max` を操作するため `privileged: true` が必要です。Kubernetes v1.32+ 環境では `--set vap.enabled=true` で自ノード以外の `NodeMemoryReport` 書き込みを拒否することを推奨します。
+- **Kubernetes / カーネル前提**：Linux cgroup v2 および kubelet `NodeSwap`（`LimitedSwap`）と有効な swap が必須です。
+
 ## ロードマップ
 
 0. VM 上の k3s 検証環境とベンチマーク ← 完了（NoSwap 14 Pod / LimitedSwap 17 Pod、[結果](lab/sprint4/results-2026-12-04.md)）
@@ -127,11 +139,16 @@ helm uninstall mem-density --namespace mem-density
 - `lab/` … クラウド VM 構築（`lab/cloud/`）と各スプリントの実験手順・実測結果
 - `.harness/check.sh` … clippy・単体テスト・simulate・Helm・秘密情報スキャンを一括検証するローカルハーネス
 
-## 開発・テスト
+## 開発・テスト・コントリビュート
 
 ```bash
 ./.harness/check.sh
 ```
+
+- コントリビュート手順：[CONTRIBUTING.md](CONTRIBUTING.md)
+- セキュリティポリシー・脆弱性報告：[SECURITY.md](SECURITY.md)
+- 変更履歴：[CHANGELOG.md](CHANGELOG.md)
+- 公開・リリース手順書：[docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md)
 
 ## ライセンス
 

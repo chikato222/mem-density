@@ -4,6 +4,8 @@ description = "クラスタ全体の memd の報告を集めて、節約額を�
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 report = { path = "../report" }

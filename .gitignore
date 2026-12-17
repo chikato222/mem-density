@@ -1,3 +1,9 @@
 /target
+/agent/target
 *.log
 __pycache__/
+*.py[cod]
+/dist/
+/dist-site/
+/dashboard.html
+.DS_Store

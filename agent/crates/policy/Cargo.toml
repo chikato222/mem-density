@@ -4,3 +4,5 @@ description = "どの Pod のメモリをどれだけ退避するかを決める
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true

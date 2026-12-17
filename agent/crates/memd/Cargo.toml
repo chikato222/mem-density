@@ -4,6 +4,8 @@ description = "ノードエージェント本体（段階1 MVP）"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 cgroupfs = { path = "../cgroupfs" }

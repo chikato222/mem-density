@@ -4,6 +4,8 @@ description = "memd がノードの状態を報告する入れ物（CRD NodeMemo
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 kube = { version = "5.2.0", default-features = false, features = ["derive"] }
