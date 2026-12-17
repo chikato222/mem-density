@@ -18,6 +18,7 @@ rules:
     resources: ["nodememoryreports"]
     verbs: ["get", "list", "watch"]
   # ADR-0016 第二歩（--apply-taints / clear-taints 用）：満員ノードへの Taint 付与・解除
+  # dry-run のみ（--apply-taints なし）で運用する場合は、この nodes ルールを省略できる
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["get", "list", "patch"]
@@ -91,6 +92,7 @@ kind: Service
 metadata:
   name: density-controller
   namespace: mem-density
+  labels: {app: density-controller}
 spec:
   selector: {app: density-controller}
   ports:

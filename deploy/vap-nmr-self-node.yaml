@@ -1,6 +1,7 @@
 # memd が「自分のノードの NodeMemoryReport」だけを書けるように制限する ValidatingAdmissionPolicy（ADR-0015 未確定 3）。
 # Pod の ServiceAccount トークンに含まれる node-name クレーム（Kubernetes v1.32+ の標準機能）と、
 # NodeMemoryReport の metadata.name および spec.nodeName の一致を API サーバー側で強制する。
+# 注意：Kubernetes v1.32 未満ではトークンに node-name クレームが入らず、failurePolicy: Fail のため memd の報告がすべて拒否される。
 # 適用：kubectl apply -f deploy/vap-nmr-self-node.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

@@ -13,7 +13,8 @@ echo "==> [2/6] cargo test (workspace)"
 
 echo "==> [3/6] density-controller simulate smoke checks"
 (cd agent && cargo run -q -p density-controller -- simulate ../lab/stage3/sample-reports.json --node-price-month 6 >/dev/null)
-(cd agent && cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports.json | grep -q "3/10")
+MODEL_OUT="$(cd agent && cargo run -q -p density-controller -- simulate ../lab/stage3/bench-model-reports.json)"
+grep -q "bench-26pods" <<<"$MODEL_OUT" && grep -q "no-slots" <<<"$MODEL_OUT"
 
 echo "==> [4/6] JSON syntax validation"
 while IFS= read -r jf; do
@@ -29,12 +30,20 @@ if command -v shellcheck >/dev/null 2>&1; then
 fi
 
 echo "==> [6/6] Repo file secret-pattern scan"
+SECRET_PATTERN='BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}'
+DENY_FILE="${MEM_DENSITY_DENY_PATTERNS_FILE:-$HOME/.config/mem-density/deny-patterns}"
+if [[ -f "$DENY_FILE" ]]; then
+  while IFS= read -r pat; do
+    [[ -z "$pat" || "$pat" == \#* ]] && continue
+    SECRET_PATTERN="${SECRET_PATTERN}|${pat}"
+  done < "$DENY_FILE"
+fi
 TRACKED_NO_SELF=()
 while IFS= read -r f; do
   [[ "$f" == ".harness/check.sh" ]] && continue
   [[ -f "$f" ]] && TRACKED_NO_SELF+=("$f")
 done < <(git ls-files --cached --others --exclude-standard)
-if grep -InE 'BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}' "${TRACKED_NO_SELF[@]}"; then
+if grep -InE "$SECRET_PATTERN" "${TRACKED_NO_SELF[@]}"; then
   echo "ERROR: Potential secret or sensitive pattern matched in repository files." >&2
   exit 1
 fi

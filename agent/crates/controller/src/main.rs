@@ -33,7 +33,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use taint::{clear_all_taints, load_full_nodes, sync_node_taint, SyncOutcome};
+use taint::{clear_all_taints, load_full_nodes, orphaned_full_nodes, sync_node_taint, SyncOutcome};
 
 const USAGE: &str = "使い方:
   density-controller crd                     CRD を JSON で出す（kubectl apply -f - に渡す）
@@ -383,6 +383,34 @@ async fn run(args: &Args) -> Result<(), String> {
                     }
                 }
             }
+            for node in orphaned_full_nodes(&prev_full, &p) {
+                match sync_node_taint(&nodes_api, &node, false).await {
+                    Ok(outcome) => {
+                        dirty_nodes.remove(&node);
+                        next_full.remove(&node);
+                        if outcome == SyncOutcome::Removed {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "taint_applied": {
+                                        "node": node,
+                                        "action": "remove",
+                                        "reason": "missing-report",
+                                        "slots": null,
+                                        "psiFull": null,
+                                    }
+                                })
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        errs += 1;
+                        dirty_nodes.insert(node.clone());
+                        eprintln!("{}", serde_json::json!({ "taint_error": { "node": node, "wantFull": false, "error": e } }));
+                    }
+                }
+            }
+            dirty_nodes.retain(|n| p.nodes.iter().any(|d| d.node == *n) || next_full.contains(n));
             if p.capped > 0 {
                 println!("{}", serde_json::json!({ "admit_capped": { "capped": p.capped, "full": p.full, "slotsOpen": p.slots_open } }));
             }

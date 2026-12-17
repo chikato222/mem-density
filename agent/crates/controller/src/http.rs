@@ -11,9 +11,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
+const MAX_CONCURRENT_CONNECTIONS: usize = 16;
+const MAX_BUSY_RESPONSES: usize = 16;
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const BUSY_WRITE_TIMEOUT: Duration = Duration::from_millis(500);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
 /// HTTP ハンドラーが必要とするコントローラーの現在状態と整形フック。
 pub trait ControllerView: Send + Sync {
@@ -29,11 +35,24 @@ pub struct HttpServer<V: ControllerView> {
     pub view: Arc<V>,
     pub extender_requests: AtomicU64,
     pub extender_errors: AtomicU64,
+    conn_limit: Arc<Semaphore>,
+    busy_limit: Arc<Semaphore>,
 }
 
 impl<V: ControllerView> HttpServer<V> {
     pub fn new(view: Arc<V>) -> Self {
-        Self { view, extender_requests: AtomicU64::new(0), extender_errors: AtomicU64::new(0) }
+        Self::with_max_connections(view, MAX_CONCURRENT_CONNECTIONS)
+    }
+
+    pub fn with_max_connections(view: Arc<V>, max_connections: usize) -> Self {
+        let cap = max_connections.max(1);
+        Self {
+            view,
+            extender_requests: AtomicU64::new(0),
+            extender_errors: AtomicU64::new(0),
+            conn_limit: Arc::new(Semaphore::new(cap)),
+            busy_limit: Arc::new(Semaphore::new(MAX_BUSY_RESPONSES)),
+        }
     }
 
     pub fn extender_stats(&self) -> (u64, u64) {
@@ -68,13 +87,26 @@ pub fn taint_prometheus(apply_taints: bool, sync_errors: usize) -> String {
 }
 
 /// HTTP リスナーを受け付け続けるメインループ。
+/// 同時接続数と 503 応答タスク数を制限し、64Mi メモリ上限のコンテナが接続フラッドで OOM しないようにする。
 pub async fn serve_loop<V: ControllerView + 'static>(listener: TcpListener, state: Arc<HttpServer<V>>) {
     loop {
-        let Ok((sock, _)) = listener.accept().await else { continue };
-        let state = state.clone();
-        tokio::spawn(async move {
-            handle_connection(sock, &state).await;
-        });
+        let Ok((sock, _)) = listener.accept().await else {
+            tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+            continue;
+        };
+        if let Ok(permit) = state.conn_limit.clone().try_acquire_owned() {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                handle_connection(sock, &state).await;
+            });
+        } else if let Ok(busy_permit) = state.busy_limit.clone().try_acquire_owned() {
+            tokio::spawn(async move {
+                let _permit = busy_permit;
+                let resp = HttpResp::json_error("503 Service Unavailable", "同時接続数が上限に達しました");
+                write_http_response(sock, &resp, BUSY_WRITE_TIMEOUT).await;
+            });
+        }
     }
 }
 
@@ -86,14 +118,39 @@ async fn handle_connection<V: ControllerView>(mut sock: TcpStream, state: &HttpS
         Ok(Err(ReadError::Closed)) => return,
         Err(_) => HttpResp::json_error("408 Request Timeout", "HTTP リクエストの読み取りが時間切れになりました"),
     };
+    write_http_response(sock, &resp, WRITE_TIMEOUT).await;
+}
+
+async fn write_http_response(mut sock: TcpStream, resp: &HttpResp, write_timeout: Duration) {
     let wire = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         resp.status,
         resp.ctype,
         resp.body.len()
     );
-    let _ = sock.write_all(wire.as_bytes()).await;
-    let _ = sock.write_all(resp.body.as_bytes()).await;
+    // 未読の受信データがカーネルに残ったまま close() すると TCP RST が飛ぶため、
+    // 到着済みバイトを捨ててから書き込み + FIN 送信（shutdown）を行う
+    let mut drain = [0u8; 4096];
+    while matches!(sock.try_read(&mut drain), Ok(n) if n > 0) {}
+    let ok = tokio::time::timeout(write_timeout, async {
+        sock.write_all(wire.as_bytes()).await?;
+        sock.write_all(resp.body.as_bytes()).await?;
+        sock.flush().await?;
+        sock.shutdown().await
+    })
+    .await
+    .is_ok_and(|r| r.is_ok());
+    if ok {
+        // 応答完了直後にクライアント側の FIN 到達（または短い待機）まで受信して RST を抑える
+        let _ = tokio::time::timeout(Duration::from_millis(20), async {
+            while let Ok(n) = sock.read(&mut drain).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
 }
 
 struct ParsedRequest {
@@ -186,19 +243,28 @@ async fn read_http_request(sock: &mut TcpStream) -> Result<ParsedRequest, ReadEr
         let Some((name, val)) = line.split_once(':') else { continue };
         if name.eq_ignore_ascii_case("content-length") {
             let len: usize = val.trim().parse().map_err(|_| ReadError::BadRequest("Content-Length が不正です".into()))?;
+            if let Some(prev) = content_length {
+                if prev != len {
+                    return Err(ReadError::BadRequest("Content-Length が重複し一致しません".into()));
+                }
+            }
             content_length = Some(len);
         } else if name.eq_ignore_ascii_case("transfer-encoding") && val.to_ascii_lowercase().contains("chunked") {
             chunked = true;
         }
     }
 
+    if content_length.is_some() && chunked {
+        return Err(ReadError::BadRequest("Content-Length と Transfer-Encoding: chunked は併用できません".into()));
+    }
+
     let rest = head_end + 4;
     if let Some(len) = content_length {
-        if rest + len > MAX_REQUEST_BYTES || len > MAX_REQUEST_BYTES {
+        if len > MAX_REQUEST_BYTES || rest.saturating_add(len) > MAX_REQUEST_BYTES {
             return Err(ReadError::TooLarge);
         }
         while buf.len() < rest + len {
-            read_more(sock, &mut buf).await?;
+            read_more(sock, &mut buf, 0).await?;
         }
         return Ok(ParsedRequest { method, path, body: buf[rest..rest + len].to_vec() });
     }
@@ -217,57 +283,59 @@ async fn read_until_headers(sock: &mut TcpStream, buf: &mut Vec<u8>) -> Result<u
         if buf.len() >= MAX_REQUEST_BYTES {
             return Err(ReadError::TooLarge);
         }
-        read_more(sock, buf).await?;
+        read_more(sock, buf, 0).await?;
     }
 }
 
-async fn read_more(sock: &mut TcpStream, buf: &mut Vec<u8>) -> Result<(), ReadError> {
+async fn read_more(sock: &mut TcpStream, buf: &mut Vec<u8>, used_elsewhere: usize) -> Result<(), ReadError> {
     let mut tmp = [0u8; 4096];
     let n = sock.read(&mut tmp).await.map_err(|e| ReadError::BadRequest(format!("ソケット読取エラー: {e}")))?;
     if n == 0 {
         return Err(ReadError::Closed);
     }
-    if buf.len() + n > MAX_REQUEST_BYTES {
+    if buf.len().saturating_add(used_elsewhere).saturating_add(n) > MAX_REQUEST_BYTES {
         return Err(ReadError::TooLarge);
     }
     buf.extend_from_slice(&tmp[..n]);
     Ok(())
 }
 
-async fn read_chunked_body(sock: &mut TcpStream, buf: &mut Vec<u8>, mut pos: usize) -> Result<Vec<u8>, ReadError> {
+async fn read_chunked_body(sock: &mut TcpStream, buf: &mut Vec<u8>, rest: usize) -> Result<Vec<u8>, ReadError> {
+    // ヘッダ部分を先に切り離し、buf + body の合算ヒープ使用量を MAX_REQUEST_BYTES 以内に保つ
+    buf.drain(..rest);
     let mut body = Vec::new();
     loop {
         let line_end = loop {
-            if let Some(rel) = find_crlf(&buf[pos..]) {
-                break pos + rel;
+            if let Some(rel) = find_crlf(buf) {
+                break rel;
             }
-            read_more(sock, buf).await?;
+            read_more(sock, buf, body.len()).await?;
         };
-        let size_line = std::str::from_utf8(&buf[pos..line_end])
+        let size_line = std::str::from_utf8(&buf[..line_end])
             .map_err(|_| ReadError::BadRequest("chunk サイズが不正です".into()))?
             .split(';')
             .next()
             .unwrap_or("")
             .trim();
         let size = usize::from_str_radix(size_line, 16).map_err(|_| ReadError::BadRequest("chunk サイズが 16 進数ではありません".into()))?;
-        pos = line_end + 2;
+        buf.drain(..line_end + 2);
         if size == 0 {
-            while buf.len() < pos + 2 {
-                read_more(sock, buf).await?;
+            while buf.len() < 2 {
+                read_more(sock, buf, body.len()).await?;
             }
             return Ok(body);
         }
-        if body.len().saturating_add(size) > MAX_REQUEST_BYTES {
+        if size > MAX_REQUEST_BYTES || body.len().saturating_add(size) > MAX_REQUEST_BYTES {
             return Err(ReadError::TooLarge);
         }
-        while buf.len() < pos + size + 2 {
-            read_more(sock, buf).await?;
+        while buf.len() < size + 2 {
+            read_more(sock, buf, body.len()).await?;
         }
-        body.extend_from_slice(&buf[pos..pos + size]);
-        if &buf[pos + size..pos + size + 2] != b"\r\n" {
+        if &buf[size..size + 2] != b"\r\n" {
             return Err(ReadError::BadRequest("chunk 末尾に CRLF がありません".into()));
         }
-        pos += size + 2;
+        body.extend(buf.drain(..size));
+        buf.drain(..2);
     }
 }
 
@@ -412,6 +480,43 @@ mod tests {
 
         let (head, _) = send_raw(addr, &[b"GET /nope HTTP/1.1\r\n\r\n"]).await;
         assert!(head.starts_with("HTTP/1.1 404 Not Found"), "{head}");
+
+        // 4) 境界・ヘッダ異常系：u64::MAX の Content-Length（panic せず 413）、CL+chunked 併用（400）、過大 chunked（413）
+        let (head, _) = send_raw(addr, &[b"POST /extender/prioritize HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n"]).await;
+        assert!(head.starts_with("HTTP/1.1 413 Payload Too Large"), "{head}");
+
+        let (head, _) = send_raw(addr, &[b"POST /extender/prioritize HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"]).await;
+        assert!(head.starts_with("HTTP/1.1 400 Bad Request"), "{head}");
+
+        let huge_chunk_hdr = format!("POST /extender/prioritize HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", MAX_REQUEST_BYTES + 1);
+        let (head, _) = send_raw(addr, &[huge_chunk_hdr.as_bytes()]).await;
+        assert!(head.starts_with("HTTP/1.1 413 Payload Too Large"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn concurrency_limit_returns_503_when_saturated_and_recovers() {
+        let view = sample_server().view.clone();
+        let srv = Arc::new(HttpServer::with_max_connections(view, 2));
+        let addr = spawn_test_server(srv).await;
+
+        // 2 本の未完了接続を張り、上限 2 枠を埋める
+        let mut held1 = ClientStream::connect(addr).await.unwrap();
+        held1.write_all(b"POST /extender/prioritize HTTP/1.1\r\nContent-Length: 10\r\n\r\n").await.unwrap();
+        let mut held2 = ClientStream::connect(addr).await.unwrap();
+        held2.write_all(b"POST /extender/prioritize HTTP/1.1\r\nContent-Length: 10\r\n\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // 3 本目は 503 Service Unavailable で即拒否される
+        let (head, _) = send_raw(addr, &[b"GET /healthz HTTP/1.1\r\n\r\n"]).await;
+        assert!(head.starts_with("HTTP/1.1 503 Service Unavailable"), "{head}");
+
+        // 既存接続を閉じると枠が戻り、4 本目は 200 OK になる
+        drop(held1);
+        drop(held2);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (head, body) = send_raw(addr, &[b"GET /healthz HTTP/1.1\r\n\r\n"]).await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert_eq!(body, "ok\n");
     }
 
     fn extract_memdensity_identifiers(text: &str) -> Vec<String> {

@@ -9,10 +9,12 @@
 #    k3s server 引数（または /etc/rancher/k3s/config.yaml）に以下を追加する：
 #      kube-scheduler-arg:
 #        - "config=/var/lib/rancher/k3s/scheduler-extender-config.yaml"
+#    ※ clientConnection.kubeconfig には cluster-admin の /etc/rancher/k3s/k3s.yaml を渡さず、
+#       k3s が scheduler 用に発行した最小権限の cred/scheduler.kubeconfig を指定すること。
 apiVersion: kubescheduler.config.k8s.io/v1
 kind: KubeSchedulerConfiguration
 clientConnection:
-  kubeconfig: /etc/rancher/k3s/k3s.yaml
+  kubeconfig: /var/lib/rancher/k3s/server/cred/scheduler.kubeconfig
 extenders:
   - urlPrefix: "http://<CONTROLLER_SERVICE_IP>:8080"
     prioritizeVerb: "extender/prioritize"

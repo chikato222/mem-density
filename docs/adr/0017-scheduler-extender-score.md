@@ -36,7 +36,9 @@ denom = max(候補のうち open かつ !full なノードの最大 slots, --sco
 ### 3. `kube-scheduler` 側の安全設計と k3s 設定（[deploy/scheduler-extender-config.yaml](../../deploy/scheduler-extender-config.yaml)）
 - **フェイルオープン必須**：`ignorable: true`・`httpTimeout: 2s` を設定する。`density-controller` が再起動中・停止中でも Pod のスケジュールが止まらないようにする。
 - **Filter は当面持たない（`prioritizeVerb` のみ）**：ブロックは既存の Node Taint（`--apply-taints`）に任せ、Extender が障害時に Pod を Pending で詰まらせるリスクを避ける。
-- **k3s でのネットワーク注意点**：k3s では `kube-scheduler` がコントロールプレーンノードの **ホストネットワーク上で動作する** ため、Pod 用 DNS 名（`*.svc.cluster.local`）は解決できない。k3s で使う場合は `urlPrefix` に Service の ClusterIP（例：`http://10.43.x.y:8080`、あるいは NodePort / localhost 転送）を指定し、`--kube-scheduler-arg=config=/var/lib/rancher/k3s/scheduler-extender-config.yaml` を渡す。
+- **k3s でのネットワーク・認証注意点**：
+  - k3s では `kube-scheduler` がコントロールプレーンノードの **ホストネットワーク上で動作する** ため、Pod 用 DNS 名（`*.svc.cluster.local`）は解決できない。k3s で使う場合は `urlPrefix` に Service の ClusterIP（例：`http://10.43.x.y:8080`、あるいは NodePort / localhost 転送）を指定し、`--kube-scheduler-arg=config=/var/lib/rancher/k3s/scheduler-extender-config.yaml` を渡す。
+  - `--config` を渡すと k3s 既定の認証情報指定が上書きされるため、`clientConnection.kubeconfig` には cluster-admin の `/etc/rancher/k3s/k3s.yaml` ではなく、k3s の scheduler 専用認証情報 `/var/lib/rancher/k3s/server/cred/scheduler.kubeconfig` を指定する。
 
 ## 選択肢（比べたもの）
 | 案 | 良い点 | 悪い点 | 判断 |

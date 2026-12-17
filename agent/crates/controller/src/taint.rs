@@ -7,7 +7,7 @@
 
 use k8s_openapi::api::core::v1::{Node, Taint};
 use kube::api::{Api, ListParams, Patch, PatchParams};
-use report::admit::FULL_TAINT_KEY;
+use report::admit::{Plan, FULL_TAINT_KEY};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -58,6 +58,13 @@ pub fn build_merge_patch(resource_version: &str, next: &[Taint]) -> serde_json::
     })
 }
 
+/// 報告（NodeMemoryReport）が消えたノードのうち、前回満員 Taint が付いていたノード名を返す（昇順）。
+/// 報告が削除されても「memd が止まったら元に戻す」原則に従い Taint を解除するために使う。
+pub fn orphaned_full_nodes(prev_full: &BTreeSet<String>, plan: &Plan) -> Vec<String> {
+    let reported: BTreeSet<&str> = plan.nodes.iter().map(|d| d.node.as_str()).collect();
+    prev_full.iter().filter(|n| !reported.contains(n.as_str())).cloned().collect()
+}
+
 /// 起動時の復元用：すでに満員 Taint が付いているノード名の集合を読む
 pub async fn load_full_nodes(nodes: &Api<Node>) -> Result<BTreeSet<String>, String> {
     let list = tokio::time::timeout(SYNC_TIMEOUT, nodes.list(&ListParams::default()))
@@ -77,7 +84,11 @@ pub async fn load_full_nodes(nodes: &Api<Node>) -> Result<BTreeSet<String>, Stri
 pub async fn sync_node_taint(nodes: &Api<Node>, node_name: &str, want_full: bool) -> Result<SyncOutcome, String> {
     tokio::time::timeout(SYNC_TIMEOUT, async {
         for attempt in 0..MAX_CONFLICT_RETRIES {
-            let n = nodes.get(node_name).await.map_err(|e| format!("Node {node_name} を読めません: {e}"))?;
+            let n = match nodes.get(node_name).await {
+                Ok(n) => n,
+                Err(kube::Error::Api(ref status)) if status.code == 404 && !want_full => return Ok(SyncOutcome::Unchanged),
+                Err(e) => return Err(format!("Node {node_name} を読めません: {e}")),
+            };
             let rv = n
                 .metadata
                 .resource_version
@@ -169,5 +180,23 @@ mod tests {
         assert_eq!(p_full["metadata"]["resourceVersion"], "999");
         assert_eq!(p_full["spec"]["taints"][0]["key"], FULL_TAINT_KEY);
         assert_eq!(p_full["spec"]["taints"][0]["effect"], FULL_TAINT_EFFECT);
+    }
+
+    #[test]
+    fn finds_orphaned_full_nodes_missing_from_plan() {
+        use report::admit::Decision;
+
+        let prev: BTreeSet<String> = ["gone", "stay"].iter().map(|s| s.to_string()).collect();
+        let empty_plan = Plan { nodes: Vec::new(), full: Vec::new(), capped: 0, slots_open: 0 };
+        assert_eq!(orphaned_full_nodes(&prev, &empty_plan), vec!["gone", "stay"]);
+
+        let partial = Plan {
+            nodes: vec![Decision { node: "stay".into(), full: true, changed: false, reason: "no-slots", slots: Some(0), footprint_bytes: None, psi_full: 0.0 }],
+            full: vec!["stay".into()],
+            capped: 0,
+            slots_open: 0,
+        };
+        assert_eq!(orphaned_full_nodes(&prev, &partial), vec!["gone"]);
+        assert!(orphaned_full_nodes(&BTreeSet::new(), &partial).is_empty());
     }
 }
