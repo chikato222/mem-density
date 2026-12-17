@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mem-density — クラスタ節約・空き枠ダッシュボード</title>
+<style>
+:root {
+  --bg: #f6f8fa;
+  --card: #ffffff;
+  --border: #d8dee4;
+  --ink: #0f172a;
+  --muted: #57606a;
+  --green: #059669;
+  --green-bg: #ecfdf5;
+  --amber: #b45309;
+  --amber-bg: #fffbeb;
+  --red: #dc2626;
+  --red-bg: #fef2f2;
+  --blue: #2563eb;
+  --blue-bg: #eff6ff;
+  --gray-bg: #f1f5f9;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+  line-height: 1.5;
+}
+.wrap {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 20px 18px 40px;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  letter-spacing: -0.01em;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+.badge-open { color: var(--green); background: var(--green-bg); border-color: #a7f3d0; }
+.badge-warn { color: var(--amber); background: var(--amber-bg); border-color: #fde68a; }
+.badge-full { color: var(--red); background: var(--red-bg); border-color: #fecaca; }
+.badge-info { color: var(--blue); background: var(--blue-bg); border-color: #bfdbfe; }
+.badge-muted { color: var(--muted); background: var(--gray-bg); border-color: var(--border); }
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+.btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 5px 11px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn:hover { border-color: #94a3b8; }
+.btn.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+.links {
+  display: flex;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+.links a { color: var(--blue); text-decoration: none; }
+.links a:hover { text-decoration: underline; }
+.banner {
+  display: none;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  border: 1px solid;
+}
+.banner.show { display: block; }
+.banner-warn { background: var(--amber-bg); color: var(--amber); border-color: #fcd34d; }
+.banner-err { background: var(--red-bg); color: var(--red); border-color: #fca5a5; }
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.kpi-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.kpi-val {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.55rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.kpi-sub {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.calc-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  font-size: 0.84rem;
+}
+.calc-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.calc-bar input, .calc-bar select, .search-box {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 0.84rem;
+  background: #fff;
+  color: var(--ink);
+}
+.calc-bar input[type="number"] { width: 92px; font-family: var(--mono); }
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+th, td {
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+th {
+  background: #f8fafc;
+  font-size: 0.76rem;
+  color: var(--muted);
+  font-weight: 700;
+}
+tr:last-child td { border-bottom: 0; }
+.num {
+  text-align: right;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bar {
+  width: 56px;
+  height: 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+  display: inline-block;
+  vertical-align: middle;
+}
+.bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+details.ops {
+  margin-top: 16px;
+}
+details.ops summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+pre.cmd {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  background: #0f172a;
+  color: #f8fafc;
+  border-radius: 8px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+.muted { color: var(--muted); }
+.empty {
+  padding: 28px;
+  text-align: center;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>mem-density</h1>
+      <span id="mode-badge" class="badge badge-warn">DRY-RUN</span>
+      <span id="updated-at" class="muted" style="font-size:0.8rem;">-</span>
+    </div>
+    <div class="controls">
+      <button id="refresh-btn" class="btn" type="button">今すぐ更新</button>
+      <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+        <input id="auto-toggle" type="checkbox"> 10秒自動更新
+      </label>
+      <div class="links">
+        <a href="/summary">/summary</a>
+        <a href="/admit">/admit</a>
+        <a href="/metrics">/metrics</a>
+        <a href="/api/state">/api/state</a>
+      </div>
+    </div>
+  </header>
+
+  <div id="warn-banner" class="banner banner-warn"></div>
+  <div id="err-banner" class="banner banner-err"></div>
+
+  <section class="kpis">
+    <div class="card">
+      <div class="kpi-label">推定節約ノード台数</div>
+      <div id="kpi-saved" class="kpi-val">-</div>
+      <div id="kpi-counted" class="kpi-sub">-</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">月間推定節約額（仮想単価試算可）</div>
+      <div id="kpi-saving" class="kpi-val">-</div>
+      <div id="kpi-swap" class="kpi-sub">-</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">クラスタ空き枠（新規 Pod 受入余地）</div>
+      <div id="kpi-slots" class="kpi-val">-</div>
+      <div id="kpi-full" class="kpi-sub">-</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Taint 同期 &amp; Scheduler Extender</div>
+      <div id="kpi-extender" class="kpi-val">-</div>
+      <div id="kpi-taint" class="kpi-sub">-</div>
+    </div>
+  </section>
+
+  <section class="card calc-bar">
+    <span style="font-weight:700;">表示単価シミュレーター：</span>
+    <label>ノード 1 台あたり月額
+      <input id="price-input" type="number" min="0" step="0.5" placeholder="例: 6">
+    </label>
+    <label>通貨
+      <select id="currency-select">
+        <option value="EUR">EUR</option>
+        <option value="USD">USD</option>
+        <option value="JPY">JPY</option>
+      </select>
+    </label>
+    <span id="price-note" class="muted">設定値または画面上の仮単価で年間節約額を即時試算できます（サーバー設定は変更しません）。</span>
+  </section>
+
+  <section class="card" style="padding:14px;">
+    <div class="toolbar">
+      <div class="chips" id="filter-chips">
+        <button class="btn active" type="button" data-filter="all">すべて</button>
+        <button class="btn" type="button" data-filter="open">空きあり (open)</button>
+        <button class="btn" type="button" data-filter="full">満員 / Capped</button>
+        <button class="btn" type="button" data-filter="excluded">除外 / stale / unknown</button>
+      </div>
+      <input id="node-search" class="search-box" type="search" placeholder="ノード名で絞り込み...">
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ノード</th>
+            <th>節約判定</th>
+            <th>受入判定</th>
+            <th class="num">空き枠 (slots)</th>
+            <th class="num">1 Pod 推定</th>
+            <th class="num">貸出 swap 実使用</th>
+            <th class="num">台分</th>
+            <th class="num">PSI full</th>
+            <th class="num">Extender Score</th>
+            <th class="num">Pod 数</th>
+            <th class="num">報告経過</th>
+          </tr>
+        </thead>
+        <tbody id="nodes-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details class="card ops">
+    <summary>運用コマンド（Helm Taint 制御切替・確認・緊急解除）</summary>
+    <pre class="cmd"># ノード報告と Taint 状況の確認
+kubectl get nmr
+kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints
+
+# 満員ノードへの自動 Taint 付与を有効化 / 無効化（controller のみ変更）
+helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density --version 0.1.0 -n mem-density --reuse-values --set controller.applyTaints=true
+helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density --version 0.1.0 -n mem-density --reuse-values --set controller.applyTaints=false
+
+# 手動・緊急 Taint 解除
+kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-</pre>
+  </details>
+
+  <noscript>
+    <div class="card" style="margin-top:16px;">
+      <p class="muted" style="margin-top:0;">JavaScript 無効環境・CUI 向けフォールバック出力：</p>
+      <pre style="overflow-x:auto;font-family:var(--mono);font-size:0.82rem;">__PLAIN_FALLBACK__</pre>
+    </div>
+  </noscript>
+</div>
+
+<script id="initial-state" type="application/json">__INITIAL_STATE_JSON__</script>
+<script>
+(function () {
+  var state = JSON.parse(document.getElementById("initial-state").textContent);
+  var filter = "all";
+  var searchQuery = "";
+  var priceOverride = null;
+  var currencyOverride = null;
+  var refreshTimer = null;
+
+  var isLiveHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
+  var autoBox = document.getElementById("auto-toggle");
+  var refreshBtn = document.getElementById("refresh-btn");
+  var priceInput = document.getElementById("price-input");
+  var currencySelect = document.getElementById("currency-select");
+
+  if (!isLiveHttp) {
+    autoBox.disabled = true;
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = "オフラインスナップショット";
+  } else {
+    autoBox.checked = true;
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function fmtMb(bytes) {
+    if (bytes === null || bytes === undefined) return "-";
+    return Math.round(bytes / (1024 * 1024)) + " MB";
+  }
+
+  function fmtMoney(amount, currency) {
+    if (amount === null || amount === undefined || Number.isNaN(amount)) return "単価未設定";
+    if (currency === "JPY") return Math.round(amount).toLocaleString("ja-JP") + " JPY";
+    return amount.toFixed(2) + " " + currency;
+  }
+
+  function makeMeter(pct, color) {
+    var wrap = el("span", "meter");
+    var bar = el("span", "bar");
+    var fill = el("span");
+    var clamped = Math.max(0, Math.min(100, pct));
+    fill.style.width = clamped + "%";
+    fill.style.background = color;
+    bar.appendChild(fill);
+    wrap.appendChild(bar);
+    return wrap;
+  }
+
+  function verdictBadge(verdict) {
+    if (verdict === "counted") return el("span", "badge badge-open", "counted");
+    if (verdict === "pressured") return el("span", "badge badge-full", "pressured");
+    if (verdict === "stale") return el("span", "badge badge-warn", "stale");
+    return el("span", "badge badge-muted", verdict || "-");
+  }
+
+  function admitBadge(dec) {
+    if (!dec) return el("span", "badge badge-muted", "-");
+    if (dec.reason === "open") return el("span", "badge badge-open", "open");
+    if (dec.reason === "no-slots" || dec.reason === "pressure" || dec.reason === "holding") {
+      return el("span", "badge badge-full", dec.reason + (dec.changed ? " ←" : ""));
+    }
+    if (dec.reason === "capped") return el("span", "badge badge-warn", "capped");
+    return el("span", "badge badge-muted", dec.reason);
+  }
+
+  function syncPriceInputs() {
+    var s = state.summary;
+    if (currencyOverride === null && s.currency) {
+      var opts = currencySelect.options;
+      var matched = false;
+      for (var i = 0; i < opts.length; i++) {
+        if (opts[i].value === s.currency) { matched = true; break; }
+      }
+      if (!matched) {
+        var opt = el("option", null, s.currency);
+        opt.value = s.currency;
+        currencySelect.appendChild(opt);
+      }
+      currencySelect.value = s.currency;
+    }
+    if (priceOverride === null && !priceInput.value && s.nodesSaved > 0 && s.savingMonth !== null && s.savingMonth !== undefined) {
+      var inferred = s.savingMonth / s.nodesSaved;
+      if (Number.isFinite(inferred)) priceInput.value = inferred.toFixed(2).replace(/\.00$/, "");
+    }
+  }
+
+  function render() {
+    var s = state.summary;
+    var p = state.plan;
+    var ctrl = state.controller || {};
+    var scoreMap = Object.create(null);
+    (state.scores || []).forEach(function (item) {
+      scoreMap[item.host] = item.score;
+    });
+    var sumMap = Object.create(null);
+    (s.nodes || []).forEach(function (n) {
+      sumMap[n.node] = n;
+    });
+    var decMap = Object.create(null);
+    (p.nodes || []).forEach(function (d) {
+      decMap[d.node] = d;
+    });
+
+    var badge = document.getElementById("mode-badge");
+    if (ctrl.applyTaints) {
+      badge.className = "badge badge-open";
+      badge.textContent = "ACTIVE: Taint 制御中";
+    } else {
+      badge.className = "badge badge-warn";
+      badge.textContent = "DRY-RUN: Taint 観測のみ";
+    }
+    document.getElementById("updated-at").textContent = "更新: " + new Date().toLocaleTimeString("ja-JP");
+
+    var warnEl = document.getElementById("warn-banner");
+    if (p.capped > 0) {
+      warnEl.className = "banner banner-warn show";
+      warnEl.textContent = "注意: " + p.capped + " 台は満員ですが上限（max_full_fraction）のため空き扱いです。ノード増設を検討してください。";
+    } else {
+      warnEl.className = "banner banner-warn";
+      warnEl.textContent = "";
+    }
+
+    var errEl = document.getElementById("err-banner");
+    if ((ctrl.taintSyncErrors || 0) > 0) {
+      errEl.className = "banner banner-err show";
+      errEl.textContent = "警告: 直近の同期で Node Taint 更新エラーが " + ctrl.taintSyncErrors + " 件発生しました（RBAC や API 接続を確認してください）。";
+    } else {
+      errEl.className = "banner banner-err";
+      errEl.textContent = "";
+    }
+
+    document.getElementById("kpi-saved").textContent = s.nodesSaved.toFixed(3) + " 台分";
+    document.getElementById("kpi-counted").textContent =
+      "集計 " + s.nodesCounted + " / 報告 " + s.nodesReporting + " 台・Pod " + s.pods + " 個";
+
+    var cur = currencyOverride !== null ? currencyOverride : (s.currency || "EUR");
+    var monthly = null;
+    if (priceOverride !== null) {
+      monthly = s.nodesSaved * priceOverride;
+    } else if (s.savingMonth !== null && s.savingMonth !== undefined) {
+      if (currencyOverride === null || currencyOverride === s.currency) {
+        monthly = s.savingMonth;
+      }
+    }
+    document.getElementById("kpi-saving").textContent = monthly !== null ? (fmtMoney(monthly, cur) + " / 月") : "単価未設定";
+    var yearlyText = monthly !== null ? ("年換算 " + fmtMoney(monthly * 12, cur) + "・") : "";
+    document.getElementById("kpi-swap").textContent =
+      yearlyText + "貸出 swap 使用 " + fmtMb(s.swapLentUsedBytes) + " / 上限増加 " + fmtMb(s.swapLentBytes);
+
+    document.getElementById("kpi-slots").textContent = p.slotsOpen + " Pod 分";
+    document.getElementById("kpi-full").textContent =
+      "満員 " + (p.full ? p.full.length : 0) + " 台 / 上限見送り (capped) " + p.capped + " 台";
+
+    document.getElementById("kpi-extender").textContent = (ctrl.extenderRequests || 0) + " req";
+    document.getElementById("kpi-taint").textContent =
+      "Taint 失敗 " + (ctrl.taintSyncErrors || 0) + " / Extender エラー " + (ctrl.extenderErrors || 0);
+
+    var namesSet = Object.create(null);
+    Object.keys(sumMap).forEach(function (k) { namesSet[k] = true; });
+    Object.keys(decMap).forEach(function (k) { namesSet[k] = true; });
+    var names = Object.keys(namesSet).sort();
+
+    var tbody = document.getElementById("nodes-tbody");
+    tbody.replaceChildren();
+    var shown = 0;
+
+    names.forEach(function (name) {
+      if (searchQuery && name.toLowerCase().indexOf(searchQuery) === -1) return;
+      var sn = sumMap[name];
+      var dec = decMap[name];
+      var isFullOrCapped = dec && (dec.full || dec.reason === "capped");
+      var isOpen = dec && !dec.full && dec.reason === "open";
+      var isExcluded = !isOpen && !isFullOrCapped;
+
+      if (filter === "open" && !isOpen) return;
+      if (filter === "full" && !isFullOrCapped) return;
+      if (filter === "excluded" && !isExcluded) return;
+
+      shown++;
+      var tr = document.createElement("tr");
+
+      var tdName = el("td", null, name);
+      tdName.style.fontFamily = "var(--mono)";
+      tdName.style.fontWeight = "600";
+      tr.appendChild(tdName);
+
+      var tdVerdict = document.createElement("td");
+      tdVerdict.appendChild(verdictBadge(sn ? sn.verdict : "-"));
+      tr.appendChild(tdVerdict);
+
+      var tdAdmit = document.createElement("td");
+      tdAdmit.appendChild(admitBadge(dec));
+      tr.appendChild(tdAdmit);
+
+      var tdSlots = el("td", "num");
+      if (dec && dec.slots !== null && dec.slots !== undefined) {
+        var maxScale = Math.max(10, ctrl.scoreFullSlots || 10);
+        var slotPct = (dec.slots / maxScale) * 100;
+        var slotColor = dec.slots === 0 ? "var(--red)" : (dec.slots < 2 ? "var(--amber)" : "var(--green)");
+        var m = makeMeter(slotPct, slotColor);
+        m.appendChild(el("span", null, dec.slots));
+        tdSlots.appendChild(m);
+      } else {
+        tdSlots.textContent = "-";
+      }
+      tr.appendChild(tdSlots);
+
+      tr.appendChild(el("td", "num", dec ? fmtMb(dec.footprintBytes) : "-"));
+      tr.appendChild(el("td", "num", sn ? fmtMb(sn.lentUsedBytes) : "-"));
+      tr.appendChild(el("td", "num", sn ? sn.nodeEquivalents.toFixed(3) : "-"));
+
+      var psi = sn ? sn.psiFull : (dec ? dec.psiFull : 0);
+      var tdPsi = el("td", "num");
+      var psiColor = psi >= 5 ? "var(--red)" : (psi >= 2.5 ? "var(--amber)" : "var(--green)");
+      var psiMeter = makeMeter((psi / 10) * 100, psiColor);
+      psiMeter.appendChild(el("span", null, psi.toFixed(2) + "%"));
+      tdPsi.appendChild(psiMeter);
+      tr.appendChild(tdPsi);
+
+      var sc = scoreMap[name];
+      var tdScore = el("td", "num");
+      if (sc !== undefined) {
+        var scColor = sc === 0 ? "var(--red)" : (sc <= 3 ? "var(--amber)" : "var(--blue)");
+        var scMeter = makeMeter((sc / 10) * 100, scColor);
+        scMeter.appendChild(el("span", null, sc + "/10"));
+        tdScore.appendChild(scMeter);
+      } else {
+        tdScore.textContent = "-";
+      }
+      tr.appendChild(tdScore);
+
+      tr.appendChild(el("td", "num", sn ? sn.pods : "-"));
+      tr.appendChild(el("td", "num", sn ? (sn.ageS + "s") : "-"));
+
+      tbody.appendChild(tr);
+    });
+
+    if (shown === 0) {
+      var emptyRow = document.createElement("tr");
+      var td = el("td", "empty", "条件に一致するノード報告がありません。");
+      td.colSpan = 11;
+      emptyRow.appendChild(td);
+      tbody.appendChild(emptyRow);
+    }
+  }
+
+  async function fetchState() {
+    if (!isLiveHttp) return;
+    try {
+      var res = await fetch("/api/state", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      state = await res.json();
+      syncPriceInputs();
+      render();
+    } catch (e) {
+      var errEl = document.getElementById("err-banner");
+      errEl.className = "banner banner-err show";
+      errEl.textContent = "/api/state の更新に失敗しました: " + (e && e.message ? e.message : String(e));
+    }
+  }
+
+  function resetTimer() {
+    if (refreshTimer) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+    }
+    if (isLiveHttp && autoBox.checked) {
+      refreshTimer = setInterval(fetchState, 10000);
+    }
+  }
+
+  document.getElementById("filter-chips").addEventListener("click", function (ev) {
+    var btn = ev.target.closest("button[data-filter]");
+    if (!btn) return;
+    filter = btn.getAttribute("data-filter");
+    var allBtns = document.querySelectorAll("#filter-chips button");
+    allBtns.forEach(function (b) { b.classList.toggle("active", b === btn); });
+    render();
+  });
+
+  document.getElementById("node-search").addEventListener("input", function (ev) {
+    searchQuery = (ev.target.value || "").trim().toLowerCase();
+    render();
+  });
+
+  priceInput.addEventListener("input", function (ev) {
+    var raw = (ev.target.value || "").trim();
+    if (!raw) {
+      priceOverride = null;
+    } else {
+      var v = Number(raw);
+      priceOverride = Number.isFinite(v) && v >= 0 ? v : null;
+    }
+    render();
+  });
+
+  currencySelect.addEventListener("change", function (ev) {
+    currencyOverride = ev.target.value;
+    render();
+  });
+
+  refreshBtn.addEventListener("click", fetchState);
+  autoBox.addEventListener("change", resetTimer);
+
+  syncPriceInputs();
+  render();
+  resetTimer();
+})();
+</script>
+</body>
+</html>

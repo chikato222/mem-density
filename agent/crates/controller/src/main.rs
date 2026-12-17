@@ -2,12 +2,12 @@
 //!
 //! 使い方:
 //!   density-controller crd                       CRD（NodeMemoryReport）を JSON で出す（kubectl apply -f - に渡す）
-//!   density-controller simulate FILE [--node-price-month 6] [--currency EUR] [--now 秒] [--full NODE,NODE]
+//!   density-controller simulate FILE [--node-price-month 6] [--currency EUR] [--now 秒] [--full NODE,NODE] [--html]
 //!                                                報告の JSON から節約額と空き枠・満員の判定を計算して表示（クラスタなしで試せる）
 //!   density-controller run [--listen 0.0.0.0:8080] [--interval 30] [--stale-after 120]
 //!                          [--psi-full-limit 5] [--node-price-month 6] [--currency EUR]
 //!                                                報告を見張り、interval ごとにまとめを JSON の1行で出す。
-//!                                                HTTP で / （表）、/summary、/admit、/metrics、/healthz、POST /extender/prioritize を返す。
+//!                                                HTTP で / （ダッシュボード）、/api/state、/summary、/admit、/metrics、/healthz、POST /extender/prioritize を返す。
 //!
 //! 満員の判定（ADR-0016）・採点（ADR-0017）の設定：
 //!   [--mem-reserve-pct 5] [--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5] [--score-full-slots 10]
@@ -18,6 +18,7 @@
 
 mod http;
 mod taint;
+mod ui;
 
 use futures::StreamExt;
 use http::{serve_loop, ControllerView, HttpServer};
@@ -37,13 +38,13 @@ use taint::{clear_all_taints, load_full_nodes, orphaned_full_nodes, sync_node_ta
 
 const USAGE: &str = "使い方:
   density-controller crd                     CRD を JSON で出す（kubectl apply -f - に渡す）
-  density-controller simulate FILE [--node-price-month 6] [--currency EUR] [--now 秒] [--full NODE,NODE]
+  density-controller simulate FILE [--node-price-month 6] [--currency EUR] [--now 秒] [--full NODE,NODE] [--html]
                                              報告の JSON から節約額と、空き枠・満員の判定を計算（クラスタなしで試せる）
-                                             --full は「前回満員だったノード」（行ったり来たりしない仕組みを試す）
+                                             --full は「前回満員だったノード」（行ったり来たりしない仕組みを試す）、--html で単一 HTML を出力
   density-controller run [--listen 0.0.0.0:8080] [--interval 30] [--stale-after 120]
                          [--psi-full-limit 5] [--node-price-month 6] [--currency EUR]
                          [--apply-taints]
-                                             報告を見張り、まとめを出す。HTTP で / /summary /metrics /admit /healthz /extender/prioritize
+                                             報告を見張り、まとめを出す。HTTP で / /api/state /summary /metrics /admit /healthz /extender/prioritize
   density-controller clear-taints            すべてのノードから満員 Taint（mem-density.io/memory-full）を外す
 満員の判定・採点の設定: [--mem-reserve-pct 5] [--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5] [--score-full-slots 10]
 詳しくは agent/README.md と docs/adr/0015-cluster-controller.md、0016-scheduler-feedback.md、0017-scheduler-extender-score.md";
@@ -58,6 +59,8 @@ struct Args {
     prev_full: BTreeSet<String>,
     /// 満員ノードに実際に Taint を付け外しするか（--apply-taints、既定 false = dry-run）
     apply_taints: bool,
+    /// simulate で単一ファイル Web ダッシュボード HTML を出力するか（--html）
+    html: bool,
     cfg: SavingsConfig,
     admit: AdmitConfig,
     score: ScoreConfig,
@@ -111,6 +114,7 @@ fn parse_args(a: &[String]) -> Result<Args, String> {
         now: num("--now")?.map(|v| v as u64),
         prev_full: val("--full").map(|v| v.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default(),
         apply_taints: a.iter().any(|x| x == "--apply-taints"),
+        html: a.iter().any(|x| x == "--html"),
         cfg,
         admit,
         score,
@@ -207,10 +211,6 @@ fn admit_table(p: &Plan, apply_taints: bool, score_cfg: &ScoreConfig) -> String 
     o
 }
 
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
 fn block_on<F: Future<Output = Result<(), String>>>(fut: F) -> Result<(), String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -253,8 +253,15 @@ fn simulate(args: &Args) -> Result<(), String> {
     let reps = parse_reports(&json)?;
     // 時刻を指定しなければ、いちばん新しい報告の時刻を「今」とする（サンプルが古い扱いにならないように）
     let now = args.now.unwrap_or_else(|| reps.iter().map(|r| r.observed_at).max().unwrap_or(0));
-    print!("{}", table(&summarize(&args.cfg, &reps, now)));
-    print!("{}", admit_table(&plan(&args.admit, &reps, &args.prev_full, now), false, &args.score));
+    let s = summarize(&args.cfg, &reps, now);
+    let p = plan(&args.admit, &reps, &args.prev_full, now);
+    let plain = table(&s) + &admit_table(&p, false, &args.score);
+    if args.html {
+        let st = ui::build_state(s, p, &args.score, false, 0, 0, 0);
+        print!("{}", ui::render_dashboard(&st, &plain));
+    } else {
+        print!("{plain}");
+    }
     Ok(())
 }
 
@@ -300,11 +307,9 @@ impl ControllerView for LiveView {
         &self.score_cfg
     }
 
-    fn render_html(&self, s: &Summary, p: &Plan) -> String {
-        format!(
-            "<!DOCTYPE html><meta charset=utf-8><meta http-equiv=refresh content=10><title>mem-density</title><pre>{}</pre>",
-            html_escape(&(table(s) + &admit_table(p, self.apply_taints, &self.score_cfg)))
-        )
+    fn render_html(&self, state: &ui::DashboardState) -> String {
+        let plain = table(&state.summary) + &admit_table(&state.plan, self.apply_taints, &self.score_cfg);
+        ui::render_dashboard(state, &plain)
     }
 }
 
@@ -454,6 +459,9 @@ mod tests {
     #[test]
     fn args_and_defaults() {
         let a = parse_args(&s(&["x", "simulate", "f.json", "--node-price-month", "6.5"])).unwrap();
+        assert!(!a.html);
+        let a_html = parse_args(&s(&["x", "simulate", "f.json", "--html"])).unwrap();
+        assert!(a_html.html);
         assert_eq!(a.file.as_deref(), Some("f.json"));
         assert_eq!(a.cfg.node_price_month, Some(6.5));
         assert_eq!(a.cfg.stale_after_s, 120);
@@ -499,6 +507,6 @@ mod tests {
 
     #[test]
     fn html_is_escaped() {
-        assert_eq!(html_escape("<a&b>"), "&lt;a&amp;b&gt;");
+        assert_eq!(ui::html_escape("<a&b>"), "&lt;a&amp;b&gt;");
     }
 }
