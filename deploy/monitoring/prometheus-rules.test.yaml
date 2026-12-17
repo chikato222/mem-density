@@ -1,0 +1,95 @@
+# promtool test rules 用の PrometheusRule 単体テスト（deploy/monitoring/check-promrules.sh 経由で実行）。
+evaluation_interval: 1m
+rule_files:
+  - rules.yaml
+
+tests:
+  # 1. ServiceMonitor 経由のラベル付き系列で空き枠 0 かつ報告中ノードあり → critical 発火
+  - interval: 1m
+    input_series:
+      - series: 'memdensity_slots_open{job="density-controller",namespace="mem-density",instance="10.42.0.5:8080",service="density-controller"}'
+        values: '0 0 0 0'
+      - series: 'memdensity_node_slots{job="density-controller",namespace="mem-density",instance="10.42.0.5:8080",service="density-controller",node="node-a",full="true"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MemDensityNoOpenSlots
+        exp_alerts:
+          - exp_labels:
+              alertname: MemDensityNoOpenSlots
+              severity: critical
+              job: density-controller
+              namespace: mem-density
+              instance: 10.42.0.5:8080
+              service: density-controller
+            exp_annotations:
+              summary: "クラスタ全体の空き枠（slots_open）が 0 になりました"
+              description: "報告中の全ノードに新規 sandbox Pod を置く余裕がありません。"
+
+  # 2. クラスタ起動直後など memdensity_node_slots が無い（0 台報告）ときは誤発火しない
+  - interval: 1m
+    input_series:
+      - series: 'memdensity_slots_open{job="density-controller",namespace="mem-density"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MemDensityNoOpenSlots
+        exp_alerts: []
+
+  # 3. 空き枠が残っていれば発火しない
+  - interval: 1m
+    input_series:
+      - series: 'memdensity_slots_open{job="density-controller",namespace="mem-density",instance="10.42.0.5:8080",service="density-controller"}'
+        values: '2 2 2 2'
+      - series: 'memdensity_node_slots{job="density-controller",namespace="mem-density",instance="10.42.0.5:8080",service="density-controller",node="node-a",full="false"}'
+        values: '2 2 2 2'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MemDensityNoOpenSlots
+        exp_alerts: []
+
+  # 4. 残り 3 つのアラート（capped / taint_sync_errors / uncounted）がそれぞれ所定 for 後に発火すること
+  - interval: 1m
+    input_series:
+      - series: 'memdensity_nodes_full_capped{job="density-controller",namespace="mem-density"}'
+        values: '1 1 1 1 1 1 1'
+      - series: 'memdensity_taint_sync_errors{job="density-controller",namespace="mem-density"}'
+        values: '1 1 1 1 1 1 1'
+      - series: 'memdensity_nodes_reporting{job="density-controller",namespace="mem-density"}'
+        values: '3 3 3 3 3 3 3'
+      - series: 'memdensity_nodes_counted{job="density-controller",namespace="mem-density"}'
+        values: '2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MemDensityClusterCapacityCapped
+        exp_alerts:
+          - exp_labels:
+              alertname: MemDensityClusterCapacityCapped
+              severity: warning
+              job: density-controller
+              namespace: mem-density
+            exp_annotations:
+              summary: "mem-density の満員ノード数が max_full_fraction 上限に達しました"
+              description: "満員 Taint を見送っているノードがあります（1 台）。クラスタへのノード追加を検討してください。"
+      - eval_time: 3m
+        alertname: MemDensityTaintSyncErrors
+        exp_alerts:
+          - exp_labels:
+              alertname: MemDensityTaintSyncErrors
+              severity: warning
+              job: density-controller
+              namespace: mem-density
+            exp_annotations:
+              summary: "density-controller の Node Taint 同期でエラーが発生しています"
+              description: "直近の同期ティックで 1 件の Taint 更新失敗が発生しました。RBAC や API 接続を確認してください。"
+      - eval_time: 6m
+        alertname: MemDensityNodesUncounted
+        exp_alerts:
+          - exp_labels:
+              alertname: MemDensityNodesUncounted
+              severity: info
+              job: density-controller
+              namespace: mem-density
+            exp_annotations:
+              summary: "節約集計から除外（stale / pressured / no-ram）されているノードがあります"
+              description: "報告中ノードのうち 1 台が節約額の集計対象外です。"
