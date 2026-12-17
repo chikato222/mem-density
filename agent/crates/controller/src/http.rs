@@ -413,4 +413,48 @@ mod tests {
         let (head, _) = send_raw(addr, &[b"GET /nope HTTP/1.1\r\n\r\n"]).await;
         assert!(head.starts_with("HTTP/1.1 404 Not Found"), "{head}");
     }
+
+    fn extract_memdensity_identifiers(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while let Some(rel) = text[i..].find("memdensity_") {
+            let start = i + rel;
+            let mut end = start;
+            while end < bytes.len() && (bytes[end].is_ascii_lowercase() || bytes[end].is_ascii_digit() || bytes[end] == b'_') {
+                end += 1;
+            }
+            let ident = &text[start..end];
+            if !out.iter().any(|x| x == ident) {
+                out.push(ident.to_string());
+            }
+            i = end;
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn monitoring_assets_match_exported_prometheus_metrics() {
+        let srv = sample_server();
+        let addr = spawn_test_server(srv).await;
+        let (head, metrics_body) = send_raw(addr, &[b"GET /metrics HTTP/1.1\r\n\r\n"]).await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        let exported = extract_memdensity_identifiers(&metrics_body);
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../deploy/monitoring");
+        let dash_raw = std::fs::read_to_string(root.join("grafana-dashboard.json")).unwrap();
+        let dash: serde_json::Value = serde_json::from_str(&dash_raw).unwrap();
+        assert_eq!(dash["schemaVersion"], 39);
+        assert_eq!(dash["uid"], "mem-density-stage3");
+        assert!(!dash["panels"].as_array().unwrap().is_empty());
+
+        let rules_raw = std::fs::read_to_string(root.join("prometheus-rules.yaml")).unwrap();
+        for (file, content) in [("grafana-dashboard.json", dash_raw), ("prometheus-rules.yaml", rules_raw)] {
+            let refs = extract_memdensity_identifiers(&content);
+            assert!(!refs.is_empty(), "{file} に memdensity_ 指標がありません");
+            for name in refs {
+                assert!(exported.contains(&name), "{file} が参照する指標 {name} が /metrics 出力 ({exported:?}) にありません");
+            }
+        }
+    }
 }
