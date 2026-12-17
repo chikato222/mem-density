@@ -264,10 +264,10 @@ pre.cmd {
         <input id="auto-toggle" type="checkbox"> 10秒自動更新
       </label>
       <div class="links">
-        <a href="/summary">/summary</a>
-        <a href="/admit">/admit</a>
-        <a href="/metrics">/metrics</a>
-        <a href="/api/state">/api/state</a>
+        <a href="summary">/summary</a>
+        <a href="admit">/admit</a>
+        <a href="metrics">/metrics</a>
+        <a href="api/state">/api/state</a>
       </div>
     </div>
   </header>
@@ -376,6 +376,7 @@ kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-</pre>
   var priceOverride = null;
   var currencyOverride = null;
   var refreshTimer = null;
+  var fetching = false;
 
   var isLiveHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
   var autoBox = document.getElementById("auto-toggle");
@@ -620,9 +621,12 @@ kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-</pre>
   }
 
   async function fetchState() {
-    if (!isLiveHttp) return;
+    if (!isLiveHttp || fetching) return;
+    fetching = true;
+    var ac = typeof AbortController === "function" ? new AbortController() : null;
+    var tid = ac ? setTimeout(function () { ac.abort(); }, 5000) : null;
     try {
-      var res = await fetch("/api/state", { cache: "no-store" });
+      var res = await fetch("api/state", { cache: "no-store", signal: ac ? ac.signal : undefined });
       if (!res.ok) throw new Error("HTTP " + res.status);
       state = await res.json();
       syncPriceInputs();
@@ -630,7 +634,10 @@ kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-</pre>
     } catch (e) {
       var errEl = document.getElementById("err-banner");
       errEl.className = "banner banner-err show";
-      errEl.textContent = "/api/state の更新に失敗しました: " + (e && e.message ? e.message : String(e));
+      errEl.textContent = "api/state の更新に失敗しました: " + (e && e.message ? e.message : String(e));
+    } finally {
+      if (tid !== null) clearTimeout(tid);
+      fetching = false;
     }
   }
 

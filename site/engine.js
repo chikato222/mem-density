@@ -51,13 +51,15 @@
   ];
 
   var CLOUD_PRESETS = [
-    { id: "hetzner-cx23", label: "Hetzner CX23 × 10", nodeCount: 10, ramGb: 4, swapGb: 4, nodePriceMonth: 6, currency: "EUR", podFootprintMb: 235, densityGainPct: 15 },
-    { id: "aws-m7i-large", label: "AWS m7i.large × 20", nodeCount: 20, ramGb: 8, swapGb: 8, nodePriceMonth: 73, currency: "USD", podFootprintMb: 256, densityGainPct: 15 },
-    { id: "gcp-e2-std4", label: "GCP e2-standard-4 × 30", nodeCount: 30, ramGb: 16, swapGb: 16, nodePriceMonth: 98, currency: "USD", podFootprintMb: 320, densityGainPct: 15 },
-    { id: "ai-sandbox-50", label: "AI Sandbox クラスタ × 50", nodeCount: 50, ramGb: 8, swapGb: 8, nodePriceMonth: 6500, currency: "JPY", podFootprintMb: 235, densityGainPct: 15 }
+    { id: "hetzner-cx23", label: "Hetzner CX23 × 10", nodeCount: 10, ramGb: 4, nodePriceMonth: 6, currency: "EUR", podFootprintMb: 235, densityGainPct: 15 },
+    { id: "aws-m7i-large", label: "AWS m7i.large × 20", nodeCount: 20, ramGb: 8, nodePriceMonth: 73, currency: "USD", podFootprintMb: 256, densityGainPct: 15 },
+    { id: "gcp-e2-std4", label: "GCP e2-standard-4 × 30", nodeCount: 30, ramGb: 16, nodePriceMonth: 98, currency: "USD", podFootprintMb: 320, densityGainPct: 15 },
+    { id: "ai-sandbox-50", label: "AI Sandbox クラスタ × 50", nodeCount: 50, ramGb: 8, nodePriceMonth: 6500, currency: "JPY", podFootprintMb: 235, densityGainPct: 15 }
   ];
 
-  function cmpCodepoint(a, b) {
+  // JS 文字列の < / > 比較（UTF-16 コード単位順。DNS-1123 の ASCII ノード名では Rust String::cmp と一致）
+
+  function cmpUtf16(a, b) {
     if (a < b) return -1;
     if (a > b) return 1;
     return 0;
@@ -78,28 +80,38 @@
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       throw new Error((idx + 1) + " 番目の報告がオブジェクトではありません");
     }
-    var reqStr = ["nodeName", "memdVersion"];
-    var reqNum = [
+    if (typeof raw.nodeName !== "string" || raw.nodeName.length === 0) {
+      throw new Error((idx + 1) + " 番目の報告で nodeName が空でない文字列ではありません");
+    }
+    if (typeof raw.memdVersion !== "string") {
+      throw new Error((idx + 1) + " 番目の報告で memdVersion が文字列ではありません");
+    }
+    var reqInt = [
       "observedAt", "memTotalBytes", "swapTotalBytes", "swapFreeBytes",
-      "swapLentBytes", "swapLentUsedBytes", "nodePsiSome", "nodePsiFull", "pods"
+      "swapLentBytes", "swapLentUsedBytes", "pods"
     ];
-    for (var i = 0; i < reqStr.length; i++) {
-      if (typeof raw[reqStr[i]] !== "string" || raw[reqStr[i]].length === 0) {
-        throw new Error((idx + 1) + " 番目の報告で " + reqStr[i] + " が文字列ではありません");
+    for (var j = 0; j < reqInt.length; j++) {
+      var val = raw[reqInt[j]];
+      if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
+        throw new Error((idx + 1) + " 番目の報告で " + reqInt[j] + " が非負の整数ではありません");
       }
     }
-    for (var j = 0; j < reqNum.length; j++) {
-      var val = raw[reqNum[j]];
-      if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
-        throw new Error((idx + 1) + " 番目の報告で " + reqNum[j] + " が正しい非負の数値ではありません");
+    if (raw.pods > 0xffffffff) {
+      throw new Error((idx + 1) + " 番目の報告で pods が u32 の上限を超えています");
+    }
+    var reqFloat = ["nodePsiSome", "nodePsiFull"];
+    for (var f = 0; f < reqFloat.length; f++) {
+      var fval = raw[reqFloat[f]];
+      if (typeof fval !== "number" || !Number.isFinite(fval) || fval < 0) {
+        throw new Error((idx + 1) + " 番目の報告で " + reqFloat[f] + " が非負の数値ではありません");
       }
     }
     if (typeof raw.lendSwap !== "boolean") {
       throw new Error((idx + 1) + " 番目の報告で lendSwap が真偽値ではありません");
     }
     var memAvail = raw.memAvailableBytes;
-    if (memAvail !== undefined && memAvail !== null && (typeof memAvail !== "number" || !Number.isFinite(memAvail) || memAvail < 0)) {
-      throw new Error((idx + 1) + " 番目の報告で memAvailableBytes が不正です");
+    if (memAvail !== undefined && memAvail !== null && (typeof memAvail !== "number" || !Number.isInteger(memAvail) || memAvail < 0)) {
+      throw new Error((idx + 1) + " 番目の報告で memAvailableBytes が非負の整数ではありません");
     }
     return {
       nodeName: raw.nodeName,
@@ -193,7 +205,7 @@
       });
     }
     s.nodes.sort(function (a, b) {
-      return cmpCodepoint(a.node, b.node);
+      return cmpUtf16(a.node, b.node);
     });
     if (cfg.nodePriceMonth !== null && cfg.nodePriceMonth !== undefined && Number.isFinite(cfg.nodePriceMonth)) {
       s.savingMonth = s.nodesSaved * cfg.nodePriceMonth;
@@ -295,7 +307,7 @@
       var bs = b.slots === null ? 0 : b.slots;
       if (as !== bs) return as - bs;
 
-      return cmpCodepoint(a.node, b.node);
+      return cmpUtf16(a.node, b.node);
     });
 
     var capped = 0;
@@ -310,7 +322,7 @@
       nodes[m].changed = nodes[m].full !== prevFull.has(nodes[m].node);
     }
     nodes.sort(function (a, b) {
-      return cmpCodepoint(a.node, b.node);
+      return cmpUtf16(a.node, b.node);
     });
 
     var full = [];
@@ -359,7 +371,7 @@
     var densityGainPct = clampNum(input && input.densityGainPct, 0, 50, 15);
     var applyTaints = Boolean(input && input.applyTaints);
 
-    // 1 台あたり 500MB システム分の目安を除いた Pod 収容力試算（段階2ベンチモデルの基準と整合）
+    // OS / kubelet / k3s 用にノード RAM の約 15% を差し引いた Pod 収容数の概算
     var perNodeUsableMb = Math.max(podFootprintMb, Math.round(ramGb * 1024 * 0.85));
     var podsPerNodeBaseline = Math.max(1, Math.floor(perNodeUsableMb / podFootprintMb));
     var podsBaselineTotal = nodeCount * podsPerNodeBaseline;

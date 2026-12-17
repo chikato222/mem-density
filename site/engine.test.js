@@ -104,6 +104,16 @@ function approx(a, b, tol = 1e-6) {
   assert.equal(engine.parseReports("{}").ok, false);
   assert.equal(engine.parseReports("[{\"nodeName\":\"x\"}]").ok, false);
   assert.equal(engine.parseReports("not-json").ok, false);
+
+  // Rust serde 整数・u32 境界・空 memdVersion の一致
+  const floatPods = Object.assign({}, engine.BENCH_MODEL_PRESET[0], { pods: 1.5 });
+  assert.equal(engine.parseReports(JSON.stringify([floatPods])).ok, false);
+  const overflowPods = Object.assign({}, engine.BENCH_MODEL_PRESET[0], { pods: 4294967296 });
+  assert.equal(engine.parseReports(JSON.stringify([overflowPods])).ok, false);
+  const floatMem = Object.assign({}, engine.BENCH_MODEL_PRESET[0], { memTotalBytes: 1024.5 });
+  assert.equal(engine.parseReports(JSON.stringify([floatMem])).ok, false);
+  const emptyVer = Object.assign({}, engine.BENCH_MODEL_PRESET[0], { memdVersion: "" });
+  assert.equal(engine.parseReports(JSON.stringify([emptyVer])).ok, true);
 }
 
 // 4. maxFullFraction 上限の優先順位（pressure -> prevFull -> low slots -> node name）とスコア 0

@@ -110,4 +110,4 @@ P0（配布基盤）の上に、ローンチ直後に価値が一目で伝わり
 
 | 日時 | 対象 | 判定 | 主な指摘・対応メモ |
 | --- | --- | --- | --- |
-| 2026-12-17 | M0〜M3 (`feat/launch-a-b-ui-simulator`) | - | - |
+| 2026-12-17 | M0〜M3 (`feat/launch-a-b-ui-simulator`) | `CHANGES_REQUESTED` | 自動検証（`./.harness/check.sh` 8項目・`engine.test.js`・`deepStrictEqual` 一致・XSS・CSP・Pages Actions SHA）はすべて PASS。Major 2件（① `site/index.html` の stage2 実測値表記の整合、② クラスタ試算タブの単一VMベンチ前提＋2026-12単価概算注記）および Minor（`engine.js` 整数/`u32`/空文字パリティ、`dashboard.html` 相対パス＋`AbortController`、Pages 静的ファイル限定・CSP メタ）を修正し再レビューへ。 |

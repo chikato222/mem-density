@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mem-density — Kubernetes メモリ密度最適化＆節約額シミュレーター</title>
 <meta name="description" content="Kubernetes の LimitedSwap を拡張し、Pod 密度 +15%・満員ノード Taint 保護・Scheduler Extender Score・節約額ダッシュボードを提供する Rust 製コントローラー。">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -137,6 +138,14 @@
                 </div>
               </div>
 
+              <div class="assumption-note">
+                <ul>
+                  <li>密度向上率の既定 <strong>+15%</strong> は Hetzner CX23（RAM 4GB / swap 4GB）単一 VM の 96Mi 均一ベンチ（<a href="https://github.com/chikato222/mem-density/blob/main/docs/stage2-report.md" target="_blank" rel="noopener">段階2 レポート</a>）の実測値であり、実際の効果はワークロードの冷えたメモリ比率により変わります。</li>
+                  <li>削減見込みノード数は <code>ノード台数 × (1 − 1 / (1 + 密度向上率))</code> で算出します（RAM・1 Pod 実使用 MB は収容 Pod 数の目安算出に使用）。</li>
+                  <li>クラウドプリセットの月額単価は 2026-12 時点のオンデマンド概算です。ご利用環境の単価を入力して試算してください。</li>
+                </ul>
+              </div>
+
               <div class="chart-box">
                 <div class="chart-title">クラスタ全体の Pod 収容目安比較（標準構成 vs mem-density）</div>
                 <svg id="c-chart" class="chart-svg" viewBox="0 0 640 130" role="img" aria-label="Pod 収容数比較"></svg>
@@ -262,7 +271,7 @@
       <div class="cards-grid">
         <article class="info-card">
           <h3>均一ベンチ：Pod 密度 +15%</h3>
-          <p>LimitedSwap のみでは 17 Pod 前後から詰まる 96Mi 負荷で、<code>--lend-swap</code> により <strong>26 → 30 Pod</strong> を OOM 0・p99 同等（29〜44ms）で達成。</p>
+          <p>LimitedSwap のみ（96Mi request 調整済み）では 26 Pod が上限（29 Pod は 0/7 失敗）の均一負荷で、<code>--lend-swap</code>（予備 5%）により <strong>26 → 30 Pod</strong>（29 Pod 8/8・30 Pod 3/3 合格、OOM 0）を達成。段階3 A1 の N=26〜30 スイープでも p99 29.44〜44.05ms で全合格。</p>
           <a href="https://github.com/chikato222/mem-density/blob/main/docs/stage2-report.md" target="_blank" rel="noopener">段階2 レポートを見る →</a>
         </article>
         <article class="info-card">

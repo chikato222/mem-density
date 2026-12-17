@@ -263,6 +263,23 @@ textarea.json-box {
   font-family: var(--mono);
 }
 
+.assumption-note {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.assumption-note ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.assumption-note li + li {
+  margin-top: 4px;
+}
+
 .chart-box {
   border: 1px solid var(--border);
   border-radius: 10px;

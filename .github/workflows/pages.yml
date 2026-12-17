@@ -24,6 +24,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Validate simulator parity & JS syntax
         run: |
@@ -31,13 +33,18 @@ jobs:
           node --check site/app.js
           node site/engine.test.js
 
+      - name: Stage static site files (exclude test suite)
+        run: |
+          mkdir -p dist-site
+          cp site/index.html site/styles.css site/app.js site/engine.js dist-site/
+
       - name: Configure Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
-          path: site
+          path: dist-site
 
   deploy:
     name: Deploy to GitHub Pages
