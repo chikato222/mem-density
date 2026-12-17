@@ -76,6 +76,7 @@
     return ALLOWED_CURRENCIES[s] ? s : "EUR";
   }
 
+  // ブラウザ入力向けに安全側へ寄せ、Rust serde より厳しく空 nodeName と負の PSI を拒否する（JS の仕様上 1.0 は整数 1 と区別されない）
   function normalizeSpec(raw, idx) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       throw new Error((idx + 1) + " 番目の報告がオブジェクトではありません");

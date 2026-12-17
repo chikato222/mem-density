@@ -4,7 +4,7 @@
 - **ブランチ**: `feat/launch-a-b-ui-simulator`（`feat/launch-p0-packaging` からのスタック分岐）
 - **技術スタック**: `Rust / HTML / CSS / Vanilla JS / GitHub Actions`
 - **作成日**: `2026-12-17`
-- **ステータス**: `In Review`
+- **ステータス**: `Done`
 
 ---
 
@@ -111,3 +111,4 @@ P0（配布基盤）の上に、ローンチ直後に価値が一目で伝わり
 | 日時 | 対象 | 判定 | 主な指摘・対応メモ |
 | --- | --- | --- | --- |
 | 2026-12-17 | M0〜M3 (`feat/launch-a-b-ui-simulator`) | `CHANGES_REQUESTED` | 自動検証（`./.harness/check.sh` 8項目・`engine.test.js`・`deepStrictEqual` 一致・XSS・CSP・Pages Actions SHA）はすべて PASS。Major 2件（① `site/index.html` の stage2 実測値表記の整合、② クラスタ試算タブの単一VMベンチ前提＋2026-12単価概算注記）および Minor（`engine.js` 整数/`u32`/空文字パリティ、`dashboard.html` 相対パス＋`AbortController`、Pages 静的ファイル限定・CSP メタ）を修正し再レビューへ。 |
+| 2026-12-17 | M3-review (`925a7f3`・全 `feat/launch-p0-packaging..925a7f3`) | `APPROVE` | 前回 Major 2 件と関連 Minor すべての解消を確認（Blocker 0 / Major 0、`./.harness/check.sh` 8 項目・`node site/engine.test.js` 5 スイート PASS）。残 Minor（`engine.js` のブラウザ向け厳格検証注記）と本 `PLAN` 完了記録を反映して `Done`。 |
