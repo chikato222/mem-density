@@ -159,4 +159,26 @@ function approx(a, b, tol = 1e-6) {
   assert.ok(est.extraPods > 0);
 }
 
-console.log("PASS: site/engine.test.js (all 5 parity & safety test suites passed).");
+// 6. site/index.html の全 data-i18n キーが site/app.js の ja / en 双方に存在し、innerHTML 非使用であること
+{
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+  assert.ok(!appJs.includes("innerHTML"), "site/app.js must not use innerHTML (XSS protection)");
+
+  const keys = new Set();
+  for (const m of html.matchAll(/data-i18n="([^"]+)"/g)) {
+    keys.add(m[1]);
+  }
+  assert.ok(keys.size > 40, `expected >40 i18n keys in index.html, got ${keys.size}`);
+
+  const jaBlockMatch = appJs.match(/ja:\s*\{([\s\S]*?)\n\s*\},\n\s*en:\s*\{([\s\S]*?)\n\s*\}\n\s*\};/);
+  assert.ok(jaBlockMatch, "Could not locate I18N ja/en blocks in site/app.js");
+  const [, jaBlock, enBlock] = jaBlockMatch;
+  for (const k of keys) {
+    const keyRe = new RegExp(`\\b${k}:\\s*"`);
+    assert.ok(keyRe.test(jaBlock), `Missing JA translation for data-i18n="${k}"`);
+    assert.ok(keyRe.test(enBlock), `Missing EN translation for data-i18n="${k}"`);
+  }
+}
+
+console.log("PASS: site/engine.test.js (all 6 parity, i18n & safety test suites passed).");

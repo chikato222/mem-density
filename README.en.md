@@ -69,7 +69,7 @@ Open `http://localhost:8080/` in your browser for the built-in read-only Web Das
 cd agent && cargo run -p density-controller -- simulate ../lab/stage3/bench-model-reports.json --html > dashboard.html
 ```
 
-> Want to estimate cluster savings or inspect your `kubectl get nmr -o json` in the browser before installing? Open the **[Interactive Savings Simulator (GitHub Pages)](https://chikato222.github.io/mem-density/)** or local [site/index.html](site/index.html) (100% client-side, zero data sent to external servers).
+> Want to estimate cluster savings or inspect your `kubectl get nmr -o json` in the browser before installing? Open the **[Interactive Savings Simulator (GitHub Pages)](https://chikato222.github.io/mem-density/?lang=en)** or local [site/index.html](site/index.html) (100% client-side, zero data sent to external servers).
 
 ### 3. Enable Taint Protection, VAP, Monitoring & NetworkPolicy
 

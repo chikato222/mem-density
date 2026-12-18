@@ -75,10 +75,10 @@ jobs:
             -s templates/prometheusrule.yaml > /tmp/helm-promrule.yaml
           USE_DOCKER_PROMTOOL=1 ./deploy/monitoring/check-promrules.sh /tmp/helm-promrule.yaml deploy/monitoring/prometheus-rules.test.yaml
 
-  publish-images:
-    name: Multi-Arch Images (${{ matrix.target }})
+  build-images:
+    name: Native Image (${{ matrix.target }} / ${{ matrix.arch }})
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
@@ -88,6 +88,16 @@ jobs:
         target:
           - memd
           - controller
+        arch:
+          - amd64
+          - arm64
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,23 +139,15 @@ jobs:
           fi
           OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
           IMAGE="ghcr.io/${OWNER_LOWER}/mem-density-${TARGET}"
-          TAGS="${IMAGE}:${RAW_VERSION}"
-          if [[ "$REF" == refs/tags/v* ]] && [[ "$RAW_VERSION" != *-* ]]; then
-            TAGS="${TAGS},${IMAGE}:latest"
-          fi
           {
             echo "version=${RAW_VERSION}"
             echo "owner_lower=${OWNER_LOWER}"
             echo "should_push=${SHOULD_PUSH}"
             echo "image=${IMAGE}"
-            echo "tags=${TAGS}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
-
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
         if: steps.meta.outputs.should_push == 'true'
@@ -174,23 +176,152 @@ jobs:
             exit 1
           fi
 
-      - name: Build and push ${{ matrix.target }} (linux/amd64, linux/arm64)
+      - name: Build and push ${{ matrix.target }} (${{ matrix.platform }}) by digest
+        id: build_push
+        if: steps.meta.outputs.should_push == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: agent
           file: agent/Dockerfile
           target: ${{ matrix.target }}
-          platforms: linux/amd64,linux/arm64
-          push: ${{ steps.meta.outputs.should_push == 'true' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha,scope=${{ matrix.target }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}-${{ matrix.arch }}
+
+      - name: Build ${{ matrix.target }} (${{ matrix.platform }}) dry-run
+        if: steps.meta.outputs.should_push != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: agent
+          file: agent/Dockerfile
+          target: ${{ matrix.target }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}-${{ matrix.arch }}
+
+      - name: Export validated image digest
+        if: steps.meta.outputs.should_push == 'true'
+        env:
+          DIGEST: ${{ steps.build_push.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Unexpected digest format '$DIGEST'" >&2
+            exit 1
+          fi
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${ARCH}.txt"
+
+      - name: Upload digest artifact
+        if: steps.meta.outputs.should_push == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.target }}-${{ matrix.arch }}
+          path: digests/${{ matrix.arch }}.txt
+          retention-days: 1
+
+  merge-images:
+    name: Merge Multi-Arch Index (${{ matrix.target }})
+    needs:
+      - verify
+      - build-images
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (inputs.push_artifacts == true && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - memd
+          - controller
+    steps:
+      - name: Download architecture digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-${{ matrix.target }}-*
+          path: digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create multi-arch manifest index
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            VERSION="${REF_NAME#v}"
+          else
+            VERSION="${INPUT_VERSION#v}"
+            if [[ "$REF" != "refs/heads/main" ]] || [[ "$VERSION" != *-* ]]; then
+              echo "ERROR: Manual push is restricted to prerelease versions on refs/heads/main." >&2
+              exit 1
+            fi
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid semver version '$VERSION'" >&2
+            exit 1
+          fi
+          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER_LOWER}/mem-density-${TARGET}"
+
+          AMD64_DIGEST="$(tr -d '\r\n' < digests/amd64.txt)"
+          ARM64_DIGEST="$(tr -d '\r\n' < digests/arm64.txt)"
+          for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+            if [[ ! "$d" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: Invalid digest '$d'" >&2
+              exit 1
+            fi
+          done
+
+          set +e
+          INSPECT_OUT="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" 2>&1)"
+          RC=$?
+          set -e
+          if (( RC == 0 )); then
+            echo "ERROR: Image tag ${IMAGE}:${VERSION} already exists. Refusing to overwrite." >&2
+            exit 1
+          fi
+          if ! grep -qiE 'not found|manifest unknown|name unknown|no such manifest' <<<"$INSPECT_OUT"; then
+            echo "ERROR: Failed to inspect ${IMAGE}:${VERSION} (rc=$RC): $INSPECT_OUT" >&2
+            exit 1
+          fi
+
+          TAG_ARGS=(-t "${IMAGE}:${VERSION}")
+          if [[ "$REF" == refs/tags/v* ]] && [[ "$VERSION" != *-* ]]; then
+            TAG_ARGS+=(-t "${IMAGE}:latest")
+          fi
+
+          docker buildx imagetools create \
+            "${TAG_ARGS[@]}" \
+            "${IMAGE}@${AMD64_DIGEST}" \
+            "${IMAGE}@${ARM64_DIGEST}"
+
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
   publish-chart-and-release:
     name: Publish Helm Chart & GitHub Release
     needs:
       - verify
-      - publish-images
+      - merge-images
     if: ${{ startsWith(github.ref, 'refs/tags/v') || (inputs.push_artifacts == true && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     permissions:

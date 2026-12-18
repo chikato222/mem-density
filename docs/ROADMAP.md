@@ -9,16 +9,16 @@
 
 目的：公開直後の保守コストを下げ、国内外のユーザーが迷わず試してフィードバックできる状態を整える。
 
-- [ ] **CI / 依存関係の最新化**
-  - Dependabot PR 群（`kube`・`tokio`・`serde`・GitHub Actions 等）の精査・マージ
-  - GitHub Actions の Node 24 対応（旧 Node 20 非推奨警告の解消）
-- [ ] **リリースビルドの高速化**
-  - `release.yml` の `linux/arm64` ビルドを QEMU エミュレーション（約 30 分）からネイティブ ARM ランナー（`ubuntu-24.04-arm`）＋マニフェスト統合へ移行し、数分台へ短縮
-- [ ] **LP・節約額シミュレーター（`site/`）の英語対応（JA / EN 切替）**
-  - `README.en.md` からの流入先として、シミュレーター UI と実測エビデンスを英語でも閲覧可能にする
+- [x] **CI / 依存関係の最新化**
+  - Dependabot PR 群（`kube` 5.3.0・`tokio` 1.54.2・`serde` 1.0.230・`serde_json` 1.0.157・GitHub Actions 等）のマージ完了
+  - GitHub Actions の Node 24 対応（`checkout` v7・`setup-helm` v5・`docker/*` v4/v7、`Node 20` 非推奨警告解消）
+- [x] **リリースビルドの高速化**
+  - `release.yml` の `linux/arm64` ビルドを QEMU エミュレーション（約 34 分）からネイティブ ARM ランナー（`ubuntu-24.04-arm`）＋ `docker buildx imagetools create` マニフェスト統合へ移行
+- [x] **LP・節約額シミュレーター（`site/`）の英語対応（JA / EN 切替）**
+  - `README.en.md` からの `?lang=en` 直接起動・ブラウザ言語自動判定・`JA | EN` トグル＋全 i18n キー検証テストを追加
 - [ ] **発信・配布チャネル拡充**
   - 技術記事の公開（日本語：Zenn 等、英語：Dev.to / `r/kubernetes` / Hacker News 等 — 実測データと `--cold-aware` 比較追試の知見を含む）
-  - Artifact Hub への Helm Chart 登録
+  - Artifact Hub への Helm Chart 登録（`Chart.yaml` の `artifacthub.io/*` メタデータは付与済み）
 
 ---
 

@@ -5,6 +5,19 @@ All notable changes to `mem-density` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `site/` ランディングページ＆節約額シミュレーターの **JA / EN バイリンガル対応**（`?lang=en` / ブラウザ言語自動判定 / `JA | EN` 切替・全 i18n キー整合＆`innerHTML` 禁止テスト追加）
+- `charts/mem-density/Chart.yaml` への Artifact Hub メタデータ（`artifacthub.io/*`）追加
+- `docs/ROADMAP.md`（`v0.1.1`〜`v0.3.0` 開発ロードマップ）追加
+
+### Changed
+
+- `.github/workflows/release.yml` を QEMU エミュレーションから **ネイティブ `ubuntu-24.04` + `ubuntu-24.04-arm` 並列ビルド＆OCI マニフェスト統合** へ高速化
+- GitHub Actions（`actions/checkout` v7・`azure/setup-helm` v5・`docker/*` v4/v7）を Node 24 対応版へ更新し、Rust 依存クレート（`kube` 5.3.0・`tokio` 1.54.2・`serde` 1.0.230・`serde_json` 1.0.157）を更新
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

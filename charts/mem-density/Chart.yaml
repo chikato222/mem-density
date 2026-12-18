@@ -18,3 +18,19 @@ keywords:
 maintainers:
   - name: chikato222
     url: https://github.com/chikato222/mem-density
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: monitoring-logging
+  artifacthub.io/prerelease: "true"
+  artifacthub.io/links: |
+    - name: Documentation (EN)
+      url: https://github.com/chikato222/mem-density/blob/main/README.en.md
+    - name: Savings Simulator
+      url: https://chikato222.github.io/mem-density/?lang=en
+    - name: Roadmap
+      url: https://github.com/chikato222/mem-density/blob/main/docs/ROADMAP.md
+  artifacthub.io/images: |
+    - name: memd
+      image: ghcr.io/chikato222/mem-density-memd:0.1.0
+    - name: density-controller
+      image: ghcr.io/chikato222/mem-density-controller:0.1.0
