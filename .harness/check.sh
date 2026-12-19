@@ -30,7 +30,7 @@ while IFS= read -r sf; do
   bash -n "$sf"
 done < <(git ls-files --cached --others --exclude-standard '*.sh')
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck .harness/check.sh deploy/monitoring/check-promrules.sh
+  shellcheck .harness/check.sh deploy/monitoring/check-promrules.sh tests/e2e/kind-e2e.sh
 fi
 
 echo "==> [6/8] Helm chart lint & template matrix"
