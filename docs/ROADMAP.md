@@ -26,10 +26,10 @@
 
 目的：単一 VM 合成ベンチの枠を超え、複数ノード・実ワークロード・Helm 運用ライフサイクルでの再現性を裏付ける。
 
-- [ ] **Helm ライフサイクル E2E 検証**
-  - 実クラスタ（k3s / kind）で `install` → `applyTaints=true` → `upgrade(applyTaints=false)` → `uninstall` の一気通貫と `post-upgrade` / `post-delete` `clear-taints` フック動作を自動検証
-- [ ] **2 ノード以上での Scheduler Extender (`Prioritize`) 実配置ベンチ**
-  - 複数ノード環境で `POST /extender/prioritize` が余力のあるノードへ優先配置する効果を実測し、再現手順付きレポートを公開
+- [x] **Helm ライフサイクル＆複数ノード Extender / VAP 自動 E2E CI（3 ノード `kind`・Kubernetes v1.32）**
+  - `.github/workflows/e2e-kind.yml` および `tests/e2e/kind-e2e.sh` で `install`（dry-run）→ 3 ノード `NodeMemoryReport` 集計＋`POST /extender/prioritize` スコア（`10 / 2 / 0`）→ `upgrade(applyTaints=true)` 満員 Taint ＆ `kube-scheduler` Pod 抑止 → VAP 自ノード許可（HTTP 200）／他ノード偽装拒否（HTTP 422）→ `upgrade(applyTaints=false)` `post-upgrade` フック → `uninstall` `post-delete` フック＆CRD 保持まで全自動検証済み
+- [ ] **複数ノード VM での実 `kube-scheduler` Extender 実配置ベンチ**
+  - 実クラウド VM 2〜3 台クラスタで `kube-scheduler` へ Extender を接続し、実 Pod 配置偏り回避とレイテンシを実測してレポートを公開
 - [ ] **実ワークロードでの再ベンチマーク**
   - 合成負荷（`sandbox` / `sandbox-hot`）に加え、AI エージェント Sandbox や Python / Node Web アプリ等の実ワークロードで冷メモリ比率・密度向上幅・p99 レイテンシ・OOM 0 を評価
 

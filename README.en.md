@@ -3,6 +3,7 @@
 **Languages**: [日本語](README.md) | English
 
 [![CI](https://github.com/chikato222/mem-density/actions/workflows/ci.yml/badge.svg)](https://github.com/chikato222/mem-density/actions/workflows/ci.yml)
+[![E2E (3-Node kind)](https://github.com/chikato222/mem-density/actions/workflows/e2e-kind.yml/badge.svg)](https://github.com/chikato222/mem-density/actions/workflows/e2e-kind.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 A Rust-based Kubernetes node agent (`memd`) and cluster controller (`density-controller`) that safely increases Pod memory density on the same hardware.
