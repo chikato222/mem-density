@@ -91,7 +91,7 @@ helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density \
   --set networkPolicy.enabled=true
 ```
 
-- `controller.applyTaints=true`：満員ノードへの `mem-density.io/memory-full:NoSchedule` Taint 付与・解除および `nodes` RBAC を有効化（leader election 未実装のため `controller.replicas` は `1` 固定）。
+- `controller.applyTaints=true`：満員ノードへの `mem-density.io/memory-full:NoSchedule` Taint 付与・解除および `nodes` RBAC を有効化（複数レプリカ HA 構成にする場合は `--set controller.replicas=2 --set controller.leaderElection.enabled=true` を指定してください）。
   - Taint 付与を後からオフへ戻す（`helm upgrade --set controller.applyTaints=false`）と、`post-upgrade` フックが残存 Taint を自動解除します。GitOps（ArgoCD / Flux 等で Helm `lookup` が無効）の場合は `--set controller.clearTaintsOnUpgrade=true` を一時指定するか、手動で `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-` を実行してください。なお `helm rollback` で戻した場合は `post-upgrade` フックが動かないため、rollback 後に手動で `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-` を実行してください。
 - `vap.enabled=true`：Kubernetes v1.32+ の SA トークン `node-name` クレームを用い、`memd` が自ノード以外の `NodeMemoryReport` を更新できないよう強制（v1.32 未満では有効にしないでください）。
 - `networkPolicy.enabled=true`：ポート `8080` への Ingress を許可元（Prometheus 名前空間等、k3s の場合は `networkPolicy.controlPlaneCidrs`）に制限。
@@ -120,7 +120,7 @@ helm uninstall mem-density --namespace mem-density
 ## 現在の制限事項・既知の前提（v0.1.0）
 
 - **実測検証の範囲**：ここまでの実機 E2E 検証は主に単一ノード k3s VM（Hetzner CX23: RAM 4GB / swap 4GB / `LimitedSwap`）と合成ベンチマーク（均一・混合負荷）で実施しています。複数ノードでの Scheduler Extender 実配置 E2E・Helm Chart の実クラスタ E2E・実ワークロード（AI エージェント実体等）での再評価は後続（P1）課題です。
-- **Leader Election 未実装**：`controller.applyTaints=true` の場合、`controller.replicas` は `1` 固定です（2 以上は Helm テンプレート側で拒否されます）。
+- **HA 構成（Leader Election）**：`controller.applyTaints=true` で `controller.replicas >= 2` を使う場合は、`--set controller.leaderElection.enabled=true`（`coordination.k8s.io/v1` Lease）を有効にしてください（未指定時は Helm テンプレート検証で拒否されます）。
 - **`memd` の特権要件**：`/host/cgroup` の `memory.reclaim` / `memory.swap.max` を操作するため `privileged: true` が必要です。Kubernetes v1.32+ 環境では `--set vap.enabled=true` で自ノード以外の `NodeMemoryReport` 書き込みを拒否することを推奨します。
 - **Kubernetes / カーネル前提**：Linux cgroup v2 および kubelet `NodeSwap`（`LimitedSwap`）と有効な swap が必須です。
 

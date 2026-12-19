@@ -3,7 +3,7 @@
 //! kube-scheduler が POST する `/extender/prioritize` のリクエストボディを受け取るため、
 //! ヘッダ＋ボディ（`Content-Length` および `Transfer-Encoding: chunked`）を最大 1 MiB・2 秒タイムアウトで境界付き読み取りする。
 
-use crate::ui::{build_state, state_to_json, DashboardState};
+use crate::ui::{build_state_with_leader, state_to_json, DashboardState};
 use report::admit::{plan_to_prometheus, Plan};
 use report::score::{prioritize, ExtenderArgs, ScoreConfig};
 use report::{to_prometheus, Summary};
@@ -27,6 +27,12 @@ const MAX_DRAIN_CHUNKS: usize = 16; // 最大 64 KiB で打ち切り、単一ス
 pub trait ControllerView: Send + Sync {
     fn snapshot(&self) -> (Summary, Plan);
     fn apply_taints(&self) -> bool;
+    fn leader_elect(&self) -> bool {
+        false
+    }
+    fn is_leader(&self) -> bool {
+        true
+    }
     fn taint_sync_errors(&self) -> usize;
     fn score_config(&self) -> &ScoreConfig;
     fn render_html(&self, state: &DashboardState) -> String;
@@ -64,7 +70,17 @@ impl<V: ControllerView> HttpServer<V> {
     pub fn dashboard_state(&self) -> DashboardState {
         let (s, p) = self.view.snapshot();
         let (reqs, errs) = self.extender_stats();
-        build_state(s, p, self.view.score_config(), self.view.apply_taints(), self.view.taint_sync_errors(), reqs, errs)
+        build_state_with_leader(
+            s,
+            p,
+            self.view.score_config(),
+            self.view.apply_taints(),
+            self.view.leader_elect(),
+            self.view.is_leader(),
+            self.view.taint_sync_errors(),
+            reqs,
+            errs,
+        )
     }
 }
 
@@ -91,6 +107,16 @@ pub fn taint_prometheus(apply_taints: bool, sync_errors: usize) -> String {
          memdensity_taint_sync_errors {}\n",
         usize::from(apply_taints),
         sync_errors
+    )
+}
+
+/// Leader Election のリーダー保持状態を Prometheus 形式で返す。
+pub fn leader_prometheus(is_leader: bool) -> String {
+    format!(
+        "# HELP memdensity_controller_is_leader Whether this controller replica currently holds leadership (1=leader, 0=standby)\n\
+         # TYPE memdensity_controller_is_leader gauge\n\
+         memdensity_controller_is_leader {}\n",
+        usize::from(is_leader)
     )
 }
 
@@ -221,6 +247,7 @@ fn dispatch<V: ControllerView>(req: &ParsedRequest, state: &HttpServer<V>) -> Ht
             let body = to_prometheus(&s)
                 + &plan_to_prometheus(&p)
                 + &taint_prometheus(state.view.apply_taints(), state.view.taint_sync_errors())
+                + &leader_prometheus(state.view.is_leader())
                 + &extender_prometheus(reqs, errs);
             HttpResp::ok("text/plain; version=0.0.4", body)
         }

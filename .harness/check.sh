@@ -52,9 +52,18 @@ if command -v helm >/dev/null 2>&1; then
   grep -qE '"--swap-reserve"[[:space:]]*$' <<<"$HELM_DEFAULT" && grep -q '"0.2"' <<<"$HELM_DEFAULT"
 
   if helm template mem-density charts/mem-density --set controller.applyTaints=true --set controller.replicas=2 >/dev/null 2>&1; then
-    echo "ERROR: controller.applyTaints=true with replicas=2 must fail template validation." >&2
+    echo "ERROR: controller.applyTaints=true with replicas=2 without leaderElection must fail template validation." >&2
     exit 1
   fi
+
+  HELM_HA="$(helm template mem-density charts/mem-density \
+    --set controller.applyTaints=true \
+    --set controller.replicas=2 \
+    --set controller.leaderElection.enabled=true)"
+  grep -q '"--leader-elect"' <<<"$HELM_HA"
+  grep -q 'kind: Role' <<<"$HELM_HA"
+  grep -q 'coordination.k8s.io' <<<"$HELM_HA"
+  grep -q 'mem-density-controller-leader' <<<"$HELM_HA"
 
   HELM_UPGRADE_HOOK="$(helm template mem-density charts/mem-density --set controller.applyTaints=false --set controller.clearTaintsOnUpgrade=true -s templates/controller-clear-taints-hook.yaml)"
   grep -q '"helm.sh/hook": post-upgrade' <<<"$HELM_UPGRADE_HOOK"

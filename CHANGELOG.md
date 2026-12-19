@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `density-controller` の **Leader Election（`coordination.k8s.io/v1` Lease）による HA 構成対応**（`--leader-elect`・SIGTERM 即時解放・`memdensity_controller_is_leader`・Helm `controller.leaderElection.enabled`＆Namespace 限定 RBAC・3 ノード `kind` E2E でのライブフェイルオーバー検証）
 - 3 ノード `kind` クラスタ（Kubernetes v1.32.2）での **Helm ライフサイクル・複数ノード Scheduler Extender・Taint 抑止・VAP 自ノード制限・`post-upgrade`/`post-delete` フック自動 E2E CI**（`.github/workflows/e2e-kind.yml`・`tests/e2e/kind-e2e.sh`）
 - `site/` ランディングページ＆節約額シミュレーターの **JA / EN バイリンガル対応**（`?lang=en` / ブラウザ言語自動判定 / `JA | EN` 切替・全 i18n キー整合＆`innerHTML` 禁止テスト追加）
 - `charts/mem-density/Chart.yaml` への Artifact Hub メタデータ（`artifacthub.io/*`）追加
