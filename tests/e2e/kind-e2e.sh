@@ -182,6 +182,7 @@ assert s["summary"]["nodesReporting"] == 3, s["summary"]
 assert s["summary"]["nodesCounted"] == 2, s["summary"]
 assert s["summary"]["nodesSaved"] > 0.15, s["summary"]
 assert s["summary"]["savingMonth"] > 0.9, s["summary"]
+assert len(s["plan"]["nodes"]) == 3, s["plan"]
 PY
   then
     STATE_OK=1
