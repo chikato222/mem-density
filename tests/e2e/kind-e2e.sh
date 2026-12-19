@@ -150,7 +150,7 @@ helm install "$RELEASE" ./charts/mem-density \
   --set controller.intervalSeconds=2 \
   --set controller.nodePriceMonth=6 \
   --set controller.currency=EUR \
-  --set memd.nodeSelector.mem-density-e2e-skip=true \
+  --set-string memd.nodeSelector.mem-density-e2e-skip=true \
   --set vap.enabled=true
 
 kubectl -n "$NAMESPACE" rollout status "deployment/${RELEASE}-controller" --timeout=120s
