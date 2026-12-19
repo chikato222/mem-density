@@ -55,11 +55,11 @@ jobs:
           cache-from: type=gha,scope=controller-amd64
           cache-to: type=gha,mode=max,scope=controller-amd64
 
-      - name: Ensure kind v0.27.0 is installed
+      - name: Ensure kind is installed
         run: |
           set -euo pipefail
-          if ! command -v kind >/dev/null 2>&1 || ! kind version | grep -q 'v0\.27\.'; then
-            curl -fsSL -o /tmp/kind https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
+          if ! command -v kind >/dev/null 2>&1; then
+            curl -fsSL --retry 3 --retry-delay 2 -o /tmp/kind https://github.com/kubernetes-sigs/kind/releases/download/v0.27.0/kind-linux-amd64
             chmod +x /tmp/kind
             sudo mv /tmp/kind /usr/local/bin/kind
           fi
