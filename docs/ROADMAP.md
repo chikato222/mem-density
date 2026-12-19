@@ -39,8 +39,8 @@
 
 目的：可視化と過密保護の先の「高可用運用」および「実クラウド課金の自動削減」へ繋げる。
 
-- [ ] **`density-controller` の Leader Election（HA 化）**
-  - Kubernetes `coordination.k8s.io/v1` `Lease` による Leader Election を実装し、`controller.applyTaints=true` 時でも `replicas >= 2` での無停止運用に対応
+- [x] **`density-controller` の Leader Election（HA 化）**
+  - Kubernetes `coordination.k8s.io/v1` `Lease` による Leader Election（`--leader-elect`・`memdensity_controller_is_leader`・SIGTERM 即時 Lease 解放・Namespace 限定最小権限 RBAC）を実装し、`replicas >= 2` でのフェイルオーバーを 3 ノード `kind` E2E で自動検証済み
 - [ ] **Cluster Autoscaler / Karpenter 連携設計（ADR 策定＆検証）**
   - 節約ノード換算の「可視化」から、安全なノード集約・縮退（デフラグ／ドレイン連携）による実課金削減への接続方式を設計・実装
 - [ ] **コミュニティフィードバック反映**

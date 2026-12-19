@@ -86,3 +86,10 @@ Container image references
 {{- $tag := default .Chart.AppVersion .Values.controller.image.tag }}
 {{- printf "%s:%s" .Values.controller.image.repository $tag }}
 {{- end }}
+
+{{/*
+Leader election Lease name
+*/}}
+{{- define "mem-density.leaderLeaseName" -}}
+{{- default (printf "%s-controller-leader" (include "mem-density.fullname" .)) .Values.controller.leaderElection.leaseName }}
+{{- end }}

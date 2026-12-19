@@ -128,7 +128,7 @@ spec:
 EOF
 }
 
-echo "==> [E2E 0/6] Discovering 3 worker nodes"
+echo "==> [E2E 0/7] Discovering 3 worker nodes"
 mapfile -t WORKERS < <(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort)
 if (( ${#WORKERS[@]} < 3 )); then
   echo "ERROR: Expected at least 3 worker nodes, found ${#WORKERS[@]}" >&2
@@ -140,7 +140,7 @@ W2="${WORKERS[1]}"
 W3="${WORKERS[2]}"
 echo "Workers: W1=${W1} (roomy), W2=${W2} (tight), W3=${W3} (full/pressure)"
 
-echo "==> [E2E 1/6] Helm install (default dry-run controller + VAP enabled, memd skipped on kind)"
+echo "==> [E2E 1/7] Helm install (default dry-run controller + VAP enabled, memd skipped on kind)"
 helm install "$RELEASE" ./charts/mem-density \
   --namespace "$NAMESPACE" --create-namespace \
   --wait --timeout 180s \
@@ -169,7 +169,7 @@ curl -sf "http://127.0.0.1:${LOCAL_PORT}/" | grep -q 'id="initial-state"'
 curl -sf "http://127.0.0.1:${LOCAL_PORT}/metrics" | grep -q '^memdensity_taint_apply_enabled 0$'
 echo "  -> Default dry-run install, security headers, dashboard HTML & metrics verified."
 
-echo "==> [E2E 2/6] Multi-node NodeMemoryReport aggregation & Scheduler Extender scoring"
+echo "==> [E2E 2/7] Multi-node NodeMemoryReport aggregation & Scheduler Extender scoring"
 apply_three_node_reports
 
 STATE_OK=0
@@ -216,7 +216,7 @@ curl -sf "http://127.0.0.1:${LOCAL_PORT}/metrics" | grep -q '^memdensity_extende
 wait_for_taint_state "$W3" "absent"
 echo "  -> Confirmed dry-run does NOT taint ${W3}."
 
-echo "==> [E2E 3/6] Active Taint mode (helm upgrade --set controller.applyTaints=true) & Pod scheduling block"
+echo "==> [E2E 3/7] Active Taint mode (helm upgrade --set controller.applyTaints=true) & Pod scheduling block"
 helm upgrade "$RELEASE" ./charts/mem-density \
   --namespace "$NAMESPACE" \
   --reuse-values \
@@ -259,7 +259,7 @@ fi
 kubectl -n "$NAMESPACE" delete pod blocked-on-full-node --wait=false
 echo "  -> Verified kube-scheduler blocked Pod on tainted node ${W3} (${POD_MSG})."
 
-echo "==> [E2E 4/6] ValidatingAdmissionPolicy self-node isolation (Kubernetes v1.32+ node-name token claim)"
+echo "==> [E2E 4/7] ValidatingAdmissionPolicy self-node isolation (Kubernetes v1.32+ node-name token claim)"
 kubectl get validatingadmissionpolicy "${RELEASE}-nmr-self-node-only" >/dev/null
 cat <<EOF | kubectl -n "$NAMESPACE" apply -f -
 apiVersion: v1
@@ -325,7 +325,7 @@ fi
 echo "  -> VAP denied cross-node spoof (${W1} -> ${W2}) with HTTP 422."
 kubectl -n "$NAMESPACE" delete pod vap-probe-w1 --wait=false
 
-echo "==> [E2E 5/6] post-upgrade clear-taints hook (helm upgrade --set controller.applyTaints=false)"
+echo "==> [E2E 5/7] post-upgrade clear-taints hook (helm upgrade --set controller.applyTaints=false)"
 cleanup
 helm upgrade "$RELEASE" ./charts/mem-density \
   --namespace "$NAMESPACE" \
@@ -342,15 +342,65 @@ if kubectl get clusterrole "${RELEASE}-clear-taints" >/dev/null 2>&1; then
 fi
 echo "  -> Verified post-upgrade hook cleared taint on ${W3} and removed temporary hook RBAC."
 
-echo "==> [E2E 6/6] post-delete clear-taints hook (helm uninstall) & CRD preservation"
+echo "==> [E2E 6/7] HA Leader Election (replicas=2, Lease failover & active taint reconciliation)"
 helm upgrade "$RELEASE" ./charts/mem-density \
   --namespace "$NAMESPACE" \
   --reuse-values \
   --wait --timeout 180s \
-  --set controller.applyTaints=true
+  --set controller.applyTaints=true \
+  --set controller.replicas=2 \
+  --set controller.leaderElection.enabled=true \
+  --set controller.leaderElection.leaseDurationSeconds=6
+
+kubectl -n "$NAMESPACE" rollout status "deployment/${RELEASE}-controller" --timeout=120s
+
+LEADER_1=""
+for _ in $(seq 1 25); do
+  LEADER_1="$(kubectl -n "$NAMESPACE" get lease "${RELEASE}-controller-leader" -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)"
+  if [[ -n "$LEADER_1" ]]; then
+    break
+  fi
+  sleep 1
+done
+if [[ -z "$LEADER_1" ]]; then
+  echo "ERROR: Timed out waiting for initial leader lease acquisition" >&2
+  kubectl -n "$NAMESPACE" get lease,pods >&2 || true
+  exit 1
+fi
+echo "  -> Initial leader acquired Lease: ${LEADER_1}"
+
 apply_three_node_reports
 wait_for_taint_state "$W3" "present"
 
+# Terminate active leader pod and verify standby replica takes over cleanly
+kubectl -n "$NAMESPACE" delete pod "$LEADER_1" --wait=false
+LEADER_2=""
+TRANSITIONS="0"
+for _ in $(seq 1 30); do
+  HOLDER="$(kubectl -n "$NAMESPACE" get lease "${RELEASE}-controller-leader" -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)"
+  TRANSITIONS="$(kubectl -n "$NAMESPACE" get lease "${RELEASE}-controller-leader" -o jsonpath='{.spec.leaseTransitions}' 2>/dev/null || echo 0)"
+  if [[ -n "$HOLDER" && "$HOLDER" != "$LEADER_1" && "${TRANSITIONS:-0}" -ge 1 ]]; then
+    LEADER_2="$HOLDER"
+    break
+  fi
+  sleep 1
+done
+if [[ -z "$LEADER_2" ]]; then
+  echo "ERROR: Timed out waiting for standby failover from ${LEADER_1}" >&2
+  kubectl -n "$NAMESPACE" get lease "${RELEASE}-controller-leader" -o yaml >&2 || true
+  kubectl -n "$NAMESPACE" get pods >&2 || true
+  exit 1
+fi
+echo "  -> Failover succeeded: ${LEADER_1} -> ${LEADER_2} (leaseTransitions=${TRANSITIONS})"
+
+# Prove new leader actively reconciles taints in both directions (remove -> re-add)
+kubectl patch nodememoryreport "$W3" --type=merge -p "{\"spec\":{\"observedAt\":$(date +%s),\"memAvailableBytes\":2000000000,\"swapFreeBytes\":3000000000,\"nodePsiSome\":0.1,\"nodePsiFull\":0.0,\"pods\":10}}" >/dev/null
+wait_for_taint_state "$W3" "absent"
+apply_three_node_reports
+wait_for_taint_state "$W3" "present"
+echo "  -> Verified new leader ${LEADER_2} actively cleared and re-applied taint on ${W3}."
+
+echo "==> [E2E 7/7] post-delete clear-taints hook (helm uninstall) & CRD preservation"
 helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait --timeout 180s
 wait_for_taint_state "$W3" "absent"
 if kubectl get clusterrole "${RELEASE}-clear-taints" >/dev/null 2>&1; then
@@ -360,4 +410,4 @@ fi
 kubectl get crd nodememoryreports.mem-density.io >/dev/null
 echo "  -> Verified post-delete hook cleared taint on ${W3}, removed temporary RBAC, and preserved CRD."
 
-echo "PASS: All 6 mem-density 3-node kind E2E phases succeeded!"
+echo "PASS: All 7 mem-density 3-node kind E2E phases succeeded!"

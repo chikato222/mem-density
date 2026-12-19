@@ -1,6 +1,6 @@
 {{- if .Values.controller.enabled -}}
-{{- if and .Values.controller.applyTaints (gt (int .Values.controller.replicas) 1) -}}
-{{- fail "controller.replicas must be <= 1 when controller.applyTaints is true (leader election is not implemented)" -}}
+{{- if and .Values.controller.applyTaints (gt (int .Values.controller.replicas) 1) (not .Values.controller.leaderElection.enabled) -}}
+{{- fail "controller.replicas must be <= 1 when controller.applyTaints is true unless controller.leaderElection.enabled is true" -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -80,8 +80,28 @@ spec:
           {{- if .Values.controller.applyTaints }}
             - "--apply-taints"
           {{- end }}
+          {{- if .Values.controller.leaderElection.enabled }}
+            - "--leader-elect"
+            - "--lease-name"
+            - {{ include "mem-density.leaderLeaseName" . | quote }}
+            - "--lease-namespace"
+            - {{ .Release.Namespace | quote }}
+            - "--lease-duration"
+            - {{ .Values.controller.leaderElection.leaseDurationSeconds | quote }}
+          {{- end }}
           {{- range .Values.controller.extraArgs }}
             - {{ . | quote }}
+          {{- end }}
+          {{- if .Values.controller.leaderElection.enabled }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           {{- end }}
           ports:
             - name: http

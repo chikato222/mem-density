@@ -14,6 +14,8 @@ pub struct DashboardState {
     pub plan: Plan,
     pub scores: Vec<HostPriority>,
     pub apply_taints: bool,
+    pub leader_elect: bool,
+    pub is_leader: bool,
     pub taint_sync_errors: usize,
     pub extender_requests: u64,
     pub extender_errors: u64,
@@ -30,6 +32,21 @@ pub fn build_state(
     extender_requests: u64,
     extender_errors: u64,
 ) -> DashboardState {
+    build_state_with_leader(summary, plan, score_cfg, apply_taints, false, true, taint_sync_errors, extender_requests, extender_errors)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_state_with_leader(
+    summary: Summary,
+    plan: Plan,
+    score_cfg: &ScoreConfig,
+    apply_taints: bool,
+    leader_elect: bool,
+    is_leader: bool,
+    taint_sync_errors: usize,
+    extender_requests: u64,
+    extender_errors: u64,
+) -> DashboardState {
     let names: Vec<String> = plan.nodes.iter().map(|d| d.node.clone()).collect();
     let scores = score_nodes(score_cfg, &plan, &names);
     DashboardState {
@@ -37,6 +54,8 @@ pub fn build_state(
         plan,
         scores,
         apply_taints,
+        leader_elect,
+        is_leader,
         taint_sync_errors,
         extender_requests,
         extender_errors,
@@ -52,6 +71,8 @@ pub fn state_to_json(state: &DashboardState) -> String {
         "scores": &state.scores,
         "controller": {
             "applyTaints": state.apply_taints,
+            "leaderElect": state.leader_elect,
+            "isLeader": state.is_leader,
             "taintSyncErrors": state.taint_sync_errors,
             "extenderRequests": state.extender_requests,
             "extenderErrors": state.extender_errors,

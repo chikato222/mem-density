@@ -17,21 +17,24 @@
 //! `clear-taints` で、すべてのノードからこの Taint を外せる。
 
 mod http;
+mod leader;
 mod taint;
 mod ui;
 
 use futures::StreamExt;
 use http::{serve_loop, ControllerView, HttpServer};
+use k8s_openapi::api::coordination::v1::Lease;
 use k8s_openapi::api::core::v1::Node;
 use kube::runtime::{reflector, watcher, WatchStreamExt};
 use kube::{Api, CustomResourceExt};
+use leader::{run_leader_loop, LeaderConfig};
 use report::admit::{plan, AdmitConfig, Plan, FULL_TAINT_KEY};
 use report::score::{score_nodes, ScoreConfig};
 use report::{summarize, NodeMemoryReport, NodeMemoryReportSpec, SavingsConfig, Summary};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use taint::{clear_all_taints, load_full_nodes, orphaned_full_nodes, sync_node_taint, SyncOutcome};
@@ -43,7 +46,7 @@ const USAGE: &str = "使い方:
                                              --full は「前回満員だったノード」（行ったり来たりしない仕組みを試す）、--html で単一 HTML を出力
   density-controller run [--listen 0.0.0.0:8080] [--interval 30] [--stale-after 120]
                          [--psi-full-limit 5] [--node-price-month 6] [--currency EUR]
-                         [--apply-taints]
+                         [--apply-taints] [--leader-elect] [--lease-name NAME] [--lease-namespace NS] [--lease-duration 15] [--lease-identity ID]
                                              報告を見張り、まとめを出す。HTTP で / /api/state /summary /metrics /admit /healthz /extender/prioritize
   density-controller clear-taints            すべてのノードから満員 Taint（mem-density.io/memory-full）を外す
 満員の判定・採点の設定: [--mem-reserve-pct 5] [--swap-reserve-pct 5] [--pod-footprint-mb N] [--max-full-fraction 0.5] [--score-full-slots 10]
@@ -64,6 +67,7 @@ struct Args {
     cfg: SavingsConfig,
     admit: AdmitConfig,
     score: ScoreConfig,
+    leader: LeaderConfig,
 }
 
 fn parse_args(a: &[String]) -> Result<Args, String> {
@@ -105,6 +109,35 @@ fn parse_args(a: &[String]) -> Result<Args, String> {
     if !(0.0..=1.0).contains(&admit.max_full_fraction) {
         return Err(format!("--max-full-fraction は 0〜1 で指定してください: {}", admit.max_full_fraction));
     }
+    let mut leader = LeaderConfig {
+        enabled: a.iter().any(|x| x == "--leader-elect"),
+        ..LeaderConfig::default()
+    };
+    if let Some(name) = val("--lease-name") {
+        if name.trim().is_empty() {
+            return Err("--lease-name は空にできません".into());
+        }
+        leader.lease_name = name;
+    }
+    if let Some(ns) = val("--lease-namespace") {
+        if ns.trim().is_empty() {
+            return Err("--lease-namespace は空にできません".into());
+        }
+        leader.lease_namespace = ns;
+    }
+    if let Some(id) = val("--lease-identity") {
+        if id.trim().is_empty() {
+            return Err("--lease-identity は空にできません".into());
+        }
+        leader.identity = id;
+    }
+    if let Some(raw) = val("--lease-duration") {
+        let dur: i32 = raw.parse().map_err(|_| format!("--lease-duration は整数（秒）で指定してください: {raw}"))?;
+        if dur < 5 {
+            return Err(format!("--lease-duration は 5 秒以上で指定してください: {dur}"));
+        }
+        leader.lease_duration_s = dur;
+    }
     Ok(Args {
         cmd: a.get(1).cloned().unwrap_or_else(|| "help".into()),
         // simulate のファイル名：コマンドの次の、-- で始まらない引数
@@ -118,6 +151,7 @@ fn parse_args(a: &[String]) -> Result<Args, String> {
         cfg,
         admit,
         score,
+        leader,
     })
 }
 
@@ -278,6 +312,8 @@ struct LiveView {
     cfg: SavingsConfig,
     last_plan: Mutex<Plan>,
     apply_taints: bool,
+    leader_elect: bool,
+    is_leader: Arc<AtomicBool>,
     taint_sync_errors: AtomicUsize,
     score_cfg: ScoreConfig,
 }
@@ -299,6 +335,14 @@ impl ControllerView for LiveView {
         self.apply_taints
     }
 
+    fn leader_elect(&self) -> bool {
+        self.leader_elect
+    }
+
+    fn is_leader(&self) -> bool {
+        self.is_leader.load(Ordering::SeqCst)
+    }
+
     fn taint_sync_errors(&self) -> usize {
         self.taint_sync_errors.load(Ordering::Relaxed)
     }
@@ -313,12 +357,34 @@ impl ControllerView for LiveView {
     }
 }
 
+async fn wait_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = term {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 async fn run(args: &Args) -> Result<(), String> {
     let client = kube::Client::try_default().await.map_err(|e| format!("Kubernetes に接続できません（KUBECONFIG を確認）: {e}"))?;
     let nodes_api: Api<Node> = Api::all(client.clone());
     // --apply-taints 時は起動時に現在のノード Taint を読んでおく（RBAC 不足もここで即検知する）
     let mut prev_full = if args.apply_taints { load_full_nodes(&nodes_api).await? } else { BTreeSet::new() };
-    let api: Api<NodeMemoryReport> = Api::all(client);
+    let api: Api<NodeMemoryReport> = Api::all(client.clone());
     // reflector：API サーバーの一覧を手元に写し、変わるたびに更新する（毎回一覧を取り直さない）
     let (reader, writer) = reflector::store();
     let stream = watcher(api, watcher::Config::default()).default_backoff().reflect(writer).applied_objects();
@@ -332,6 +398,33 @@ async fn run(args: &Args) -> Result<(), String> {
     });
     reader.wait_until_ready().await.map_err(|e| format!("NodeMemoryReport を読めません（CRD は入っていますか？）: {e}"))?;
 
+    let is_leader = Arc::new(AtomicBool::new(!args.leader.enabled));
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        wait_shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    // シャットダウン時は先に Taint 同期ループを停止してから Lease を解放する（スプリットブレイン防止）
+    let (leader_stop_tx, leader_stop_rx) = tokio::sync::watch::channel(false);
+    let (leader_tx, mut leader_rx) = tokio::sync::watch::channel(!args.leader.enabled);
+    // --leader-elect 無効時も leader_rx.changed() が閉じないように送信端を保持する
+    let (_leader_tx_keepalive, leader_handle) = if args.leader.enabled {
+        let leases_api: Api<Lease> = Api::namespaced(client, &args.leader.lease_namespace);
+        (
+            None,
+            Some(tokio::spawn(run_leader_loop(
+                leases_api,
+                args.leader.clone(),
+                is_leader.clone(),
+                leader_tx,
+                leader_stop_rx,
+            ))),
+        )
+    } else {
+        (Some(leader_tx), None)
+    };
+
     let listener = tokio::net::TcpListener::bind(&args.listen).await.map_err(|e| format!("{}: {e}", args.listen))?;
     // HTTP サーバー起動直後のリクエストでも live reports が見えるように初期 Plan を作成する
     let init_reps: Vec<NodeMemoryReportSpec> = reader.state().iter().map(|r| r.spec.clone()).collect();
@@ -340,23 +433,81 @@ async fn run(args: &Args) -> Result<(), String> {
         cfg: args.cfg.clone(),
         last_plan: Mutex::new(plan(&args.admit, &init_reps, &prev_full, now_s())),
         apply_taints: args.apply_taints,
+        leader_elect: args.leader.enabled,
+        is_leader: is_leader.clone(),
         taint_sync_errors: AtomicUsize::new(0),
         score_cfg: args.score.clone(),
     });
     let server = Arc::new(HttpServer::new(view.clone()));
     tokio::spawn(serve_loop(listener, server));
-    eprintln!("{}", serde_json::json!({ "listening": args.listen, "apply_taints": args.apply_taints }));
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "listening": args.listen,
+            "apply_taints": args.apply_taints,
+            "leader_elect": args.leader.enabled,
+            "lease_name": if args.leader.enabled { Some(&args.leader.lease_name) } else { None },
+            "lease_namespace": if args.leader.enabled { Some(&args.leader.lease_namespace) } else { None },
+            "lease_identity": if args.leader.enabled { Some(&args.leader.identity) } else { None },
+        })
+    );
     let mut dirty_nodes = BTreeSet::new();
+    let mut was_leader = !args.leader.enabled;
     loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        let currently_leader = is_leader.load(Ordering::SeqCst);
         let reps = view.reports();
         println!("{}", serde_json::to_string(&summarize(&args.cfg, &reps, now_s())).unwrap_or_default());
+
+        // フェイルオーバー直後は最新のノード Taint 状態を読み直してから同期する
+        let can_apply_taints = if args.apply_taints && currently_leader {
+            if !was_leader {
+                match run_while_leader(load_full_nodes(&nodes_api), &is_leader, &mut leader_rx, &mut shutdown_rx).await {
+                    Some(Ok(fresh_full)) => {
+                        prev_full = fresh_full;
+                        dirty_nodes.clear();
+                        was_leader = true;
+                        true
+                    }
+                    Some(Err(e)) => {
+                        eprintln!("{}", serde_json::json!({ "taint_error": { "op": "reload_full_nodes", "error": e } }));
+                        view.taint_sync_errors.store(1, Ordering::Relaxed);
+                        false
+                    }
+                    None => {
+                        was_leader = false;
+                        dirty_nodes.clear();
+                        false
+                    }
+                }
+            } else {
+                true
+            }
+        } else {
+            was_leader = false;
+            dirty_nodes.clear();
+            false
+        };
+
         let p = plan(&args.admit, &reps, &prev_full, now_s());
-        if args.apply_taints {
+        if can_apply_taints {
             let mut next_full = prev_full.clone();
             let mut errs = 0usize;
+            let mut lost_leadership = false;
             for d in &p.nodes {
+                if !is_leader.load(Ordering::SeqCst) || *shutdown_rx.borrow() {
+                    lost_leadership = true;
+                    break;
+                }
                 if d.changed || dirty_nodes.contains(&d.node) {
-                    match sync_node_taint(&nodes_api, &d.node, d.full).await {
+                    let Some(res) = run_while_leader(sync_node_taint(&nodes_api, &d.node, d.full), &is_leader, &mut leader_rx, &mut shutdown_rx).await
+                    else {
+                        lost_leadership = true;
+                        break;
+                    };
+                    match res {
                         Ok(outcome) => {
                             dirty_nodes.remove(&d.node);
                             if d.full {
@@ -388,40 +539,56 @@ async fn run(args: &Args) -> Result<(), String> {
                     }
                 }
             }
-            for node in orphaned_full_nodes(&prev_full, &p) {
-                match sync_node_taint(&nodes_api, &node, false).await {
-                    Ok(outcome) => {
-                        dirty_nodes.remove(&node);
-                        next_full.remove(&node);
-                        if outcome == SyncOutcome::Removed {
-                            println!(
-                                "{}",
-                                serde_json::json!({
-                                    "taint_applied": {
-                                        "node": node,
-                                        "action": "remove",
-                                        "reason": "missing-report",
-                                        "slots": null,
-                                        "psiFull": null,
-                                    }
-                                })
-                            );
-                        }
+            if !lost_leadership {
+                for node in orphaned_full_nodes(&prev_full, &p) {
+                    if !is_leader.load(Ordering::SeqCst) || *shutdown_rx.borrow() {
+                        lost_leadership = true;
+                        break;
                     }
-                    Err(e) => {
-                        errs += 1;
-                        dirty_nodes.insert(node.clone());
-                        eprintln!("{}", serde_json::json!({ "taint_error": { "node": node, "wantFull": false, "error": e } }));
+                    let Some(res) = run_while_leader(sync_node_taint(&nodes_api, &node, false), &is_leader, &mut leader_rx, &mut shutdown_rx).await
+                    else {
+                        lost_leadership = true;
+                        break;
+                    };
+                    match res {
+                        Ok(outcome) => {
+                            dirty_nodes.remove(&node);
+                            next_full.remove(&node);
+                            if outcome == SyncOutcome::Removed {
+                                println!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "taint_applied": {
+                                            "node": node,
+                                            "action": "remove",
+                                            "reason": "missing-report",
+                                            "slots": null,
+                                            "psiFull": null,
+                                        }
+                                    })
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            errs += 1;
+                            dirty_nodes.insert(node.clone());
+                            eprintln!("{}", serde_json::json!({ "taint_error": { "node": node, "wantFull": false, "error": e } }));
+                        }
                     }
                 }
             }
-            dirty_nodes.retain(|n| p.nodes.iter().any(|d| d.node == *n) || next_full.contains(n));
-            if p.capped > 0 {
-                println!("{}", serde_json::json!({ "admit_capped": { "capped": p.capped, "full": p.full, "slotsOpen": p.slots_open } }));
+            if lost_leadership {
+                was_leader = false;
+                dirty_nodes.clear();
+            } else {
+                dirty_nodes.retain(|n| p.nodes.iter().any(|d| d.node == *n) || next_full.contains(n));
+                if p.capped > 0 {
+                    println!("{}", serde_json::json!({ "admit_capped": { "capped": p.capped, "full": p.full, "slotsOpen": p.slots_open } }));
+                }
+                view.taint_sync_errors.store(errs, Ordering::Relaxed);
+                prev_full = next_full;
             }
-            view.taint_sync_errors.store(errs, Ordering::Relaxed);
-            prev_full = next_full;
-        } else {
+        } else if !args.apply_taints {
             // 変わったときだけ出す（dry-run：ノードには何も書かない）
             let changed: Vec<_> = p.nodes.iter().filter(|d| d.changed).collect();
             if !changed.is_empty() || p.capped > 0 {
@@ -431,9 +598,66 @@ async fn run(args: &Args) -> Result<(), String> {
                 );
             }
             prev_full = p.full.iter().cloned().collect();
+        } else {
+            // スタンバイ中は Taint に触らず最新プランだけ保持する
+            prev_full = p.full.iter().cloned().collect();
         }
         *view.last_plan.lock().unwrap_or_else(|e| e.into_inner()) = p;
-        tokio::time::sleep(args.interval).await;
+
+        tokio::select! {
+            _ = tokio::time::sleep(args.interval) => {}
+            res = leader_rx.changed(), if args.leader.enabled => {
+                if res.is_err() {
+                    break;
+                }
+            }
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+        }
+    }
+
+    // すべての Taint 同期処理が停止した後に Lease を解放する
+    let _ = leader_stop_tx.send(true);
+    if let Some(h) = leader_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+    }
+    Ok(())
+}
+
+/// リーダー保持中かつシャットダウン前のみ非同期処理を実行し、降格・終了シグナル時は即中断する。
+async fn run_while_leader<F, T>(
+    fut: F,
+    is_leader: &AtomicBool,
+    leader_rx: &mut tokio::sync::watch::Receiver<bool>,
+    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Option<T>
+where
+    F: Future<Output = T>,
+{
+    if !is_leader.load(Ordering::SeqCst) || *shutdown_rx.borrow() {
+        return None;
+    }
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            biased;
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
+                    return None;
+                }
+            }
+            res = leader_rx.changed() => {
+                if res.is_err() || !*leader_rx.borrow() || !is_leader.load(Ordering::SeqCst) {
+                    return None;
+                }
+            }
+            val = &mut fut => {
+                return Some(val);
+            }
+        }
     }
 }
 
@@ -495,6 +719,25 @@ mod tests {
         assert_eq!(parse_args(&s(&["x", "run", "--score-full-slots", "20"])).unwrap().score.full_score_slots, 20);
         assert!(parse_args(&s(&["x", "run", "--score-full-slots", "0"])).is_err());
         assert!(parse_args(&s(&["x", "run", "--score-full-slots", "abc"])).is_err());
+        // Leader election 設定
+        assert!(!parse_args(&s(&["x", "run"])).unwrap().leader.enabled);
+        let l = parse_args(&s(&[
+            "x", "run", "--leader-elect", "--lease-name", "custom-lease", "--lease-namespace", "ops", "--lease-duration", "10", "--lease-identity", "pod-1",
+        ]))
+        .unwrap();
+        assert!(l.leader.enabled);
+        assert_eq!(l.leader.lease_name, "custom-lease");
+        assert_eq!(l.leader.lease_namespace, "ops");
+        assert_eq!(l.leader.lease_duration_s, 10);
+        assert_eq!(l.leader.identity, "pod-1");
+        assert!(parse_args(&s(&["x", "run", "--lease-duration", "4"])).is_err());
+        assert!(parse_args(&s(&["x", "run", "--lease-name", ""])).is_err());
+    }
+
+    #[test]
+    fn leader_prometheus_outputs_state() {
+        assert!(http::leader_prometheus(true).contains("memdensity_controller_is_leader 1\n"));
+        assert!(http::leader_prometheus(false).contains("memdensity_controller_is_leader 0\n"));
     }
 
     #[test]
@@ -508,5 +751,33 @@ mod tests {
     #[test]
     fn html_is_escaped() {
         assert_eq!(ui::html_escape("<a&b>"), "&lt;a&amp;b&gt;");
+    }
+
+    #[tokio::test]
+    async fn run_while_leader_aborts_on_demotion_and_shutdown() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let (ltx, mut lrx) = tokio::sync::watch::channel(true);
+        let (stx, mut srx) = tokio::sync::watch::channel(false);
+
+        // リーダー保持中なら完了する
+        let ok = run_while_leader(async { 42 }, &flag, &mut lrx, &mut srx).await;
+        assert_eq!(ok, Some(42));
+
+        // 処理中に降格したら即 None で中断される
+        let flag2 = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            flag2.store(false, Ordering::SeqCst);
+            let _ = ltx.send(false);
+        });
+        let demoted = run_while_leader(std::future::pending::<i32>(), &flag, &mut lrx, &mut srx).await;
+        assert_eq!(demoted, None);
+
+        // 既にシャットダウン済みなら即 None
+        flag.store(true, Ordering::SeqCst);
+        let (_ltx2, mut lrx2) = tokio::sync::watch::channel(true);
+        let _ = stx.send(true);
+        let stopped = run_while_leader(async { 99 }, &flag, &mut lrx2, &mut srx).await;
+        assert_eq!(stopped, None);
     }
 }

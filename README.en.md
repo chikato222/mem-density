@@ -88,7 +88,7 @@ helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density \
   --set networkPolicy.enabled=true
 ```
 
-- `controller.applyTaints=true`: Enables `mem-density.io/memory-full:NoSchedule` tainting and `nodes` RBAC (`controller.replicas` is locked to `1` because leader election is not implemented).
+- `controller.applyTaints=true`: Enables `mem-density.io/memory-full:NoSchedule` tainting and `nodes` RBAC (for HA with `controller.replicas >= 2`, also pass `--set controller.leaderElection.enabled=true`).
   - Disabling taints later (`helm upgrade --set controller.applyTaints=false`) triggers a `post-upgrade` hook to clear leftover taints automatically. In GitOps tools where Helm `lookup` is disabled (e.g. ArgoCD / Flux), temporarily set `--set controller.clearTaintsOnUpgrade=true` or run `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-`. Because `helm rollback` does not run `post-upgrade` hooks, clear taints manually after rolling back.
 - `vap.enabled=true`: Uses the Kubernetes v1.32+ ServiceAccount token `node-name` claim to prevent a compromised `memd` Pod from modifying another node's `NodeMemoryReport` (do **not** enable on clusters older than v1.32).
 - `networkPolicy.enabled=true`: Restricts Ingress on port `8080` to allowed sources (e.g. Prometheus namespace and `networkPolicy.controlPlaneCidrs`).
@@ -117,7 +117,7 @@ helm uninstall mem-density --namespace mem-density
 ## Current Limitations & Prerequisites (v0.1.0)
 
 - **Real-Cluster Validation Scope**: End-to-end VM benchmarks so far were executed primarily on a single-node k3s VM (Hetzner CX23: 4 GB RAM / 4 GB swap / `LimitedSwap`) using synthetic homogeneous and mixed workloads. Multi-node Scheduler Extender E2E, full Helm lifecycle E2E on a live cluster, and real-world AI agent sandbox benchmarks are planned next (P1).
-- **No Leader Election**: `controller.replicas` must be `1` when `controller.applyTaints=true` (enforced by Helm template validation).
+- **HA & Leader Election**: When running `controller.replicas >= 2` with `controller.applyTaints=true`, enable `--set controller.leaderElection.enabled=true` (`coordination.k8s.io/v1` Lease; enforced by Helm template validation).
 - **`memd` Privilege Requirement**: `memd` requires `privileged: true` to write `/host/cgroup` (`memory.reclaim` / `memory.swap.max`). Enable `--set vap.enabled=true` on Kubernetes v1.32+ to enforce self-node report isolation.
 - **Kernel & Kubelet Requirements**: Requires Linux cgroup v2, kubelet `NodeSwap` (`LimitedSwap`), and active swap.
 

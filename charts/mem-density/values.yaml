@@ -46,8 +46,14 @@ memd:
 
 controller:
   enabled: true
-  # applyTaints: true のときは leader election 未実装のため 1 固定（2 以上はテンプレート側で拒否）
+  # applyTaints: true で replicas >= 2 にする場合は leaderElection.enabled: true が必須（未指定はテンプレート側で拒否）
   replicas: 1
+  leaderElection:
+    # coordination.k8s.io/v1 Lease によるリーダー選出を有効化（HA 構成向け）
+    enabled: false
+    # 空のときは <fullname>-controller-leader を使う
+    leaseName: ""
+    leaseDurationSeconds: 15
   image:
     repository: ghcr.io/chikato222/mem-density-controller
     # 空のときは Chart.appVersion を使う
