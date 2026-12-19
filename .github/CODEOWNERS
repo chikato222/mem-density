@@ -1,0 +1,12 @@
+# 検証・リリース・セキュリティ境界・CRD/Helm 定義を決めるファイル群を保護する。
+
+/.github/              @chikato222
+/.claude/              @chikato222
+/.harness/             @chikato222
+/scripts/check.sh      @chikato222
+/REVIEW.md             @chikato222
+/charts/               @chikato222
+/deploy/               @chikato222
+/agent/Cargo.toml      @chikato222
+/agent/Cargo.lock      @chikato222
+/agent/Dockerfile      @chikato222
