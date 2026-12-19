@@ -405,19 +405,24 @@ async fn run(args: &Args) -> Result<(), String> {
         let _ = shutdown_tx.send(true);
     });
 
+    // シャットダウン時は先に Taint 同期ループを停止してから Lease を解放する（スプリットブレイン防止）
+    let (leader_stop_tx, leader_stop_rx) = tokio::sync::watch::channel(false);
     let (leader_tx, mut leader_rx) = tokio::sync::watch::channel(!args.leader.enabled);
-    let leader_handle = if args.leader.enabled {
+    // --leader-elect 無効時も leader_rx.changed() が閉じないように送信端を保持する
+    let (_leader_tx_keepalive, leader_handle) = if args.leader.enabled {
         let leases_api: Api<Lease> = Api::namespaced(client, &args.leader.lease_namespace);
-        Some(tokio::spawn(run_leader_loop(
-            leases_api,
-            args.leader.clone(),
-            is_leader.clone(),
-            leader_tx,
-            shutdown_rx.clone(),
-        )))
+        (
+            None,
+            Some(tokio::spawn(run_leader_loop(
+                leases_api,
+                args.leader.clone(),
+                is_leader.clone(),
+                leader_tx,
+                leader_stop_rx,
+            ))),
+        )
     } else {
-        drop(leader_tx);
-        None
+        (Some(leader_tx), None)
     };
 
     let listener = tokio::net::TcpListener::bind(&args.listen).await.map_err(|e| format!("{}: {e}", args.listen))?;
@@ -459,16 +464,21 @@ async fn run(args: &Args) -> Result<(), String> {
         // フェイルオーバー直後は最新のノード Taint 状態を読み直してから同期する
         let can_apply_taints = if args.apply_taints && currently_leader {
             if !was_leader {
-                match load_full_nodes(&nodes_api).await {
-                    Ok(fresh_full) => {
+                match run_while_leader(load_full_nodes(&nodes_api), &is_leader, &mut leader_rx, &mut shutdown_rx).await {
+                    Some(Ok(fresh_full)) => {
                         prev_full = fresh_full;
                         dirty_nodes.clear();
                         was_leader = true;
                         true
                     }
-                    Err(e) => {
+                    Some(Err(e)) => {
                         eprintln!("{}", serde_json::json!({ "taint_error": { "op": "reload_full_nodes", "error": e } }));
                         view.taint_sync_errors.store(1, Ordering::Relaxed);
+                        false
+                    }
+                    None => {
+                        was_leader = false;
+                        dirty_nodes.clear();
                         false
                     }
                 }
@@ -485,9 +495,19 @@ async fn run(args: &Args) -> Result<(), String> {
         if can_apply_taints {
             let mut next_full = prev_full.clone();
             let mut errs = 0usize;
+            let mut lost_leadership = false;
             for d in &p.nodes {
+                if !is_leader.load(Ordering::SeqCst) || *shutdown_rx.borrow() {
+                    lost_leadership = true;
+                    break;
+                }
                 if d.changed || dirty_nodes.contains(&d.node) {
-                    match sync_node_taint(&nodes_api, &d.node, d.full).await {
+                    let Some(res) = run_while_leader(sync_node_taint(&nodes_api, &d.node, d.full), &is_leader, &mut leader_rx, &mut shutdown_rx).await
+                    else {
+                        lost_leadership = true;
+                        break;
+                    };
+                    match res {
                         Ok(outcome) => {
                             dirty_nodes.remove(&d.node);
                             if d.full {
@@ -519,39 +539,55 @@ async fn run(args: &Args) -> Result<(), String> {
                     }
                 }
             }
-            for node in orphaned_full_nodes(&prev_full, &p) {
-                match sync_node_taint(&nodes_api, &node, false).await {
-                    Ok(outcome) => {
-                        dirty_nodes.remove(&node);
-                        next_full.remove(&node);
-                        if outcome == SyncOutcome::Removed {
-                            println!(
-                                "{}",
-                                serde_json::json!({
-                                    "taint_applied": {
-                                        "node": node,
-                                        "action": "remove",
-                                        "reason": "missing-report",
-                                        "slots": null,
-                                        "psiFull": null,
-                                    }
-                                })
-                            );
-                        }
+            if !lost_leadership {
+                for node in orphaned_full_nodes(&prev_full, &p) {
+                    if !is_leader.load(Ordering::SeqCst) || *shutdown_rx.borrow() {
+                        lost_leadership = true;
+                        break;
                     }
-                    Err(e) => {
-                        errs += 1;
-                        dirty_nodes.insert(node.clone());
-                        eprintln!("{}", serde_json::json!({ "taint_error": { "node": node, "wantFull": false, "error": e } }));
+                    let Some(res) = run_while_leader(sync_node_taint(&nodes_api, &node, false), &is_leader, &mut leader_rx, &mut shutdown_rx).await
+                    else {
+                        lost_leadership = true;
+                        break;
+                    };
+                    match res {
+                        Ok(outcome) => {
+                            dirty_nodes.remove(&node);
+                            next_full.remove(&node);
+                            if outcome == SyncOutcome::Removed {
+                                println!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "taint_applied": {
+                                            "node": node,
+                                            "action": "remove",
+                                            "reason": "missing-report",
+                                            "slots": null,
+                                            "psiFull": null,
+                                        }
+                                    })
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            errs += 1;
+                            dirty_nodes.insert(node.clone());
+                            eprintln!("{}", serde_json::json!({ "taint_error": { "node": node, "wantFull": false, "error": e } }));
+                        }
                     }
                 }
             }
-            dirty_nodes.retain(|n| p.nodes.iter().any(|d| d.node == *n) || next_full.contains(n));
-            if p.capped > 0 {
-                println!("{}", serde_json::json!({ "admit_capped": { "capped": p.capped, "full": p.full, "slotsOpen": p.slots_open } }));
+            if lost_leadership {
+                was_leader = false;
+                dirty_nodes.clear();
+            } else {
+                dirty_nodes.retain(|n| p.nodes.iter().any(|d| d.node == *n) || next_full.contains(n));
+                if p.capped > 0 {
+                    println!("{}", serde_json::json!({ "admit_capped": { "capped": p.capped, "full": p.full, "slotsOpen": p.slots_open } }));
+                }
+                view.taint_sync_errors.store(errs, Ordering::Relaxed);
+                prev_full = next_full;
             }
-            view.taint_sync_errors.store(errs, Ordering::Relaxed);
-            prev_full = next_full;
         } else if !args.apply_taints {
             // 変わったときだけ出す（dry-run：ノードには何も書かない）
             let changed: Vec<_> = p.nodes.iter().filter(|d| d.changed).collect();
@@ -583,10 +619,46 @@ async fn run(args: &Args) -> Result<(), String> {
         }
     }
 
+    // すべての Taint 同期処理が停止した後に Lease を解放する
+    let _ = leader_stop_tx.send(true);
     if let Some(h) = leader_handle {
         let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
     }
     Ok(())
+}
+
+/// リーダー保持中かつシャットダウン前のみ非同期処理を実行し、降格・終了シグナル時は即中断する。
+async fn run_while_leader<F, T>(
+    fut: F,
+    is_leader: &AtomicBool,
+    leader_rx: &mut tokio::sync::watch::Receiver<bool>,
+    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Option<T>
+where
+    F: Future<Output = T>,
+{
+    if !is_leader.load(Ordering::SeqCst) || *shutdown_rx.borrow() {
+        return None;
+    }
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            biased;
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
+                    return None;
+                }
+            }
+            res = leader_rx.changed() => {
+                if res.is_err() || !*leader_rx.borrow() || !is_leader.load(Ordering::SeqCst) {
+                    return None;
+                }
+            }
+            val = &mut fut => {
+                return Some(val);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -679,5 +751,33 @@ mod tests {
     #[test]
     fn html_is_escaped() {
         assert_eq!(ui::html_escape("<a&b>"), "&lt;a&amp;b&gt;");
+    }
+
+    #[tokio::test]
+    async fn run_while_leader_aborts_on_demotion_and_shutdown() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let (ltx, mut lrx) = tokio::sync::watch::channel(true);
+        let (stx, mut srx) = tokio::sync::watch::channel(false);
+
+        // リーダー保持中なら完了する
+        let ok = run_while_leader(async { 42 }, &flag, &mut lrx, &mut srx).await;
+        assert_eq!(ok, Some(42));
+
+        // 処理中に降格したら即 None で中断される
+        let flag2 = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            flag2.store(false, Ordering::SeqCst);
+            let _ = ltx.send(false);
+        });
+        let demoted = run_while_leader(std::future::pending::<i32>(), &flag, &mut lrx, &mut srx).await;
+        assert_eq!(demoted, None);
+
+        // 既にシャットダウン済みなら即 None
+        flag.store(true, Ordering::SeqCst);
+        let (_ltx2, mut lrx2) = tokio::sync::watch::channel(true);
+        let _ = stx.send(true);
+        let stopped = run_while_leader(async { 99 }, &flag, &mut lrx2, &mut srx).await;
+        assert_eq!(stopped, None);
     }
 }
