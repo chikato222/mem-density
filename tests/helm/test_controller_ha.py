@@ -36,6 +36,13 @@ class ControllerStartup(unittest.TestCase):
             self.assertEqual(container["args"][0], "run")
             self.assertNotIn("--leader-elect", container["args"])
 
+    def test_election_guard_is_present_before_scale_out(self):
+        for active in ("true", "false"):
+            single = controller(f"applyTaints={active}", "leaderElection.enabled=true")
+            self.assertIn("command", single)
+            self.assertEqual(single["command"], controller(*HA)["command"])
+            self.assertIn("--leader-elect", single["args"])
+
     def test_multiple_writers_require_election(self):
         result = render("applyTaints=true", "replicas=2")
         self.assertNotEqual(result.returncode, 0)

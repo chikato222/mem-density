@@ -49,6 +49,20 @@ spec:
         - name: controller
           image: {{ include "mem-density.controllerImage" . | quote }}
           imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
+          {{- if .Values.controller.leaderElection.enabled }}
+          # v0.1.0 silently ignores unknown flags. Check the binary before allowing run.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              help="$(density-controller --help)" || help=""
+              case "$help" in
+                *"[--leader-elect]"*) exec density-controller "$@" ;;
+              esac
+              echo "Cannot verify --leader-elect support. Set controller.image.repository and controller.image.tag to an HA-capable build." >&2
+              exit 1
+            - density-controller
+          {{- end }}
           args:
             - "run"
             - "--listen"

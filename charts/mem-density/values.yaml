@@ -49,7 +49,10 @@ controller:
   # applyTaints: true で replicas >= 2 にする場合は leaderElection.enabled: true が必須（未指定はテンプレート側で拒否）
   replicas: 1
   leaderElection:
-    # coordination.k8s.io/v1 Lease によるリーダー選出を有効化（HA 構成向け）
+    # Lease によるリーダー選出。既定の 0.1.0 は未対応で、選出を有効にすると起動前に停止する。
+    # 有効時は ENTRYPOINT を使わず /bin/sh から PATH 上の density-controller を起動する。
+    # 移行は旧 Pod の書き込みを止め、対応イメージと選出を replicas=1 で適用する。
+    # 0.1.0 からは --reset-then-reuse-values --wait を使い、Lease 取得後に増やす（README 参照）。
     enabled: false
     # 空のときは <fullname>-controller-leader を使う
     leaseName: ""

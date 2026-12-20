@@ -88,13 +88,23 @@ helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density \
   --set networkPolicy.enabled=true
 ```
 
-- `controller.applyTaints=true`: Enables `mem-density.io/memory-full:NoSchedule` tainting and `nodes` RBAC (for HA with `controller.replicas >= 2`, also pass `--set controller.leaderElection.enabled=true`).
+- `controller.applyTaints=true` enables the `mem-density.io/memory-full:NoSchedule` taint and `nodes` RBAC. Keep the controller at one replica on release `0.1.0`.
   - Disabling taints later (`helm upgrade --set controller.applyTaints=false`) triggers a `post-upgrade` hook to clear leftover taints automatically. In GitOps tools where Helm `lookup` is disabled (e.g. ArgoCD / Flux), temporarily set `--set controller.clearTaintsOnUpgrade=true` or run `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-`. Because `helm rollback` does not run `post-upgrade` hooks, clear taints manually after rolling back.
 - `vap.enabled=true`: Uses the Kubernetes v1.32+ ServiceAccount token `node-name` claim to prevent a compromised `memd` Pod from modifying another node's `NodeMemoryReport` (do **not** enable on clusters older than v1.32).
 - `networkPolicy.enabled=true`: Restricts Ingress on port `8080` to allowed sources (e.g. Prometheus namespace and `networkPolicy.controlPlaneCidrs`).
 - **CRD upgrades**: Helm does not upgrade CRDs under `charts/mem-density/crds/`. When upgrading to a release with CRD changes, apply `kubectl apply -f deploy/crd-nodememoryreport.json` beforehand.
 - **Scheduler Extender (optional)**: See [deploy/scheduler-extender-config.yaml](deploy/scheduler-extender-config.yaml) and [ADR-0017](docs/adr/0017-scheduler-extender-score.md).
 - **Standalone Monitoring Assets**: [grafana-dashboard.json](deploy/monitoring/grafana-dashboard.json) and [prometheus-rules.yaml](deploy/monitoring/prometheus-rules.yaml).
+
+#### Trying leader election with a development build
+
+The local chart defaults to image `0.1.0`, which lacks leader election. Set `controller.image.repository` and `controller.image.tag` to a controller built from this source. With election enabled, each Pod bypasses the image ENTRYPOINT and uses `/bin/sh` to run `density-controller --help` from PATH. If the command fails or its output lacks `[--leader-elect]`, Helm can still render the chart, but the Pod fails to start before it can update any taints.
+
+Changing the image and replica count together can scale up the old Pods. Only new Pods run the startup check.
+
+1. If taint writes are enabled, keep one replica, set `controller.applyTaints=false`, and wait for the old writer to terminate. This temporarily removes the scheduling protection on full nodes.
+2. Upgrade to the local chart with `helm upgrade --reset-then-reuse-values --wait`, the compatible image, `controller.replicas=1`, and `controller.leaderElection.enabled=true`. The same-version `--reuse-values` example above omits defaults for Lease settings missing from the old release.
+3. Confirm that the new Pod holds the Lease. If needed, re-enable taint writes at one replica and wait for the rollout to finish. Then change only `controller.replicas` to `2`.
 
 ### 4. Safe Uninstall
 
@@ -117,7 +127,7 @@ helm uninstall mem-density --namespace mem-density
 ## Current Limitations & Prerequisites (v0.1.0)
 
 - **Real-Cluster Validation Scope**: End-to-end VM benchmarks so far were executed primarily on a single-node k3s VM (Hetzner CX23: 4 GB RAM / 4 GB swap / `LimitedSwap`) using synthetic homogeneous and mixed workloads. Multi-node Scheduler Extender E2E, full Helm lifecycle E2E on a live cluster, and real-world AI agent sandbox benchmarks are planned next (P1).
-- **HA & Leader Election**: When running `controller.replicas >= 2` with `controller.applyTaints=true`, enable `--set controller.leaderElection.enabled=true` (`coordination.k8s.io/v1` Lease; enforced by Helm template validation).
+- **HA is a development feature.** The published `0.1.0` OCI chart and controller image do not support leader election.
 - **`memd` Privilege Requirement**: `memd` requires `privileged: true` to write `/host/cgroup` (`memory.reclaim` / `memory.swap.max`). Enable `--set vap.enabled=true` on Kubernetes v1.32+ to enforce self-node report isolation.
 - **Kernel & Kubelet Requirements**: Requires Linux cgroup v2, kubelet `NodeSwap` (`LimitedSwap`), and active swap.
 

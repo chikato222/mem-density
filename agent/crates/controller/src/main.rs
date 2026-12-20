@@ -719,6 +719,8 @@ mod tests {
         assert_eq!(parse_args(&s(&["x", "run", "--score-full-slots", "20"])).unwrap().score.full_score_slots, 20);
         assert!(parse_args(&s(&["x", "run", "--score-full-slots", "0"])).is_err());
         assert!(parse_args(&s(&["x", "run", "--score-full-slots", "abc"])).is_err());
+        // Helm の HA 起動前チェックはこの表記で旧バイナリを識別する。
+        assert!(USAGE.contains("[--leader-elect]"));
         // Leader election 設定
         assert!(!parse_args(&s(&["x", "run"])).unwrap().leader.enabled);
         let l = parse_args(&s(&[
