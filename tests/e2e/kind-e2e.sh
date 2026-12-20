@@ -372,7 +372,9 @@ echo "  -> Initial leader acquired Lease: ${LEADER_1}"
 apply_three_node_reports
 wait_for_taint_state "$W3" "present"
 
-# Terminate active leader pod and verify standby replica takes over cleanly
+# Replay from just before deletion so a brief holderless Lease cannot be missed by polling.
+LEASE_RV="$(kubectl -n "$NAMESPACE" get lease "${RELEASE}-controller-leader" -o jsonpath='{.metadata.resourceVersion}')"
+test -n "$LEASE_RV"
 kubectl -n "$NAMESPACE" delete pod "$LEADER_1" --wait=false
 LEADER_2=""
 TRANSITIONS="0"
@@ -391,6 +393,26 @@ if [[ -z "$LEADER_2" ]]; then
   kubectl -n "$NAMESPACE" get pods >&2 || true
   exit 1
 fi
+# Expiry alone also causes failover. Require an explicit release before the new holder.
+kubectl get --raw "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?watch=true&resourceVersion=${LEASE_RV}&fieldSelector=metadata.name%3D${RELEASE}-controller-leader&timeoutSeconds=3" |
+  python3 -c '
+import json, sys
+old, new = sys.argv[1:]
+released = False
+for line in sys.stdin.readlines():
+    event = json.loads(line)
+    if event["type"] != "MODIFIED":
+        continue
+    holder = event["object"]["spec"].get("holderIdentity")
+    if not holder:
+        released = True
+    elif holder != old:
+        if holder != new or not released:
+            sys.exit("ERROR: Lease changed hands without an observed release")
+        break
+else:
+    sys.exit("ERROR: New holder missing from Lease watch")
+' "$LEADER_1" "$LEADER_2"
 echo "  -> Failover succeeded: ${LEADER_1} -> ${LEADER_2} (leaseTransitions=${TRANSITIONS})"
 
 # Prove new leader actively reconciles taints in both directions (remove -> re-add)
