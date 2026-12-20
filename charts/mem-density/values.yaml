@@ -52,7 +52,7 @@ controller:
     # Lease によるリーダー選出。既定の 0.1.0 は未対応で、選出を有効にすると起動前に停止する。
     # 有効時は ENTRYPOINT を使わず /bin/sh から PATH 上の density-controller を起動する。
     # 移行は旧 Pod の書き込みを止め、対応イメージと選出を replicas=1 で適用する。
-    # 0.1.0 からは --reset-then-reuse-values --wait を使い、Lease 取得後に増やす（README 参照）。
+    # 0.1.0 からは Helm 3.14 以降の --reset-then-reuse-values --wait を使い、Lease 取得後に増やす（README 参照）。
     enabled: false
     # 空のときは <fullname>-controller-leader を使う
     leaseName: ""

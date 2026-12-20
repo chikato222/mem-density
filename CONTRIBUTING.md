@@ -18,7 +18,7 @@
 ./.harness/check.sh
 ```
 
-controller の起動方法や Helm チャートを変更するときは、Helm と PyYAML が使える環境で次のテストも実行します。描画した起動コマンドをテスト用のバイナリで実行し、リーダー選出に未対応の Pod が書き込み処理に入らないことを確認します。
+controller の起動方法や Helm チャートを変更するときは、Helm と PyYAML が使える環境で次のテストも実行します。このテストは CI と `scripts/check.sh` では実行されません。描画した起動コマンドをテスト用のバイナリで実行し、リーダー選出に未対応の Pod が書き込み処理に入らないことを確認します。
 
 ```bash
 python3 tests/helm/test_controller_ha.py

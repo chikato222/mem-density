@@ -105,8 +105,8 @@ helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density \
 
 既存の構成では、イメージの変更と増台を同時に行うと旧版の Pod が増えるおそれがあります。起動チェックは新しい Pod にだけ適用されます。
 
-1. Taint 制御が有効なら、1 レプリカのまま `controller.applyTaints=false` に戻し、書き込みを行っていた旧 Pod の終了を確認します。この間は満員ノードへの配置抑止が解除されます。
-2. ローカルチャートへの `helm upgrade` で `--reset-then-reuse-values --wait` を使い、対応イメージ、`controller.replicas=1`、`controller.leaderElection.enabled=true` を指定します。上の同一バージョン用の `--reuse-values` では、旧版にない Lease 設定の既定値が引き継がれません。
+1. 旧版で Taint 制御中、または非対応の `0.1.0` イメージで選出を有効にしている場合は、`controller.replicas=1`、`controller.applyTaints=false`、`controller.leaderElection.enabled=false` を同時に指定します。旧 Pod の終了と Taint の解除を確認してください。この間は満員ノードへの配置抑止が解除されます。
+2. Helm 3.14 以降でローカルチャートへ更新します。`helm upgrade` で `--reset-then-reuse-values --wait` を使い、対応イメージ、`controller.replicas=1`、`controller.leaderElection.enabled=true` を指定します。上の同一バージョン用の `--reuse-values` では、旧版にない Lease 設定の既定値が引き継がれません。
 3. 新 Pod が Lease を取得したことを確認し、必要なら 1 台のまま Taint 制御を再開します。更新の完了を待ち、最後に `controller.replicas=2` だけを変更します。
 
 ### 4. 安全なアンインストール

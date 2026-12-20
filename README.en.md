@@ -102,8 +102,8 @@ The local chart defaults to image `0.1.0`, which lacks leader election. Set `con
 
 Changing the image and replica count together can scale up the old Pods. Only new Pods run the startup check.
 
-1. If taint writes are enabled, keep one replica, set `controller.applyTaints=false`, and wait for the old writer to terminate. This temporarily removes the scheduling protection on full nodes.
-2. Upgrade to the local chart with `helm upgrade --reset-then-reuse-values --wait`, the compatible image, `controller.replicas=1`, and `controller.leaderElection.enabled=true`. The same-version `--reuse-values` example above omits defaults for Lease settings missing from the old release.
+1. If the old release writes taints or has election enabled with the incompatible `0.1.0` image, set `controller.replicas=1`, `controller.applyTaints=false`, and `controller.leaderElection.enabled=false` together. Confirm that the old Pods have terminated and their taints have been cleared. This temporarily removes the scheduling protection on full nodes.
+2. Use Helm 3.14 or later to upgrade to the local chart with `helm upgrade --reset-then-reuse-values --wait`, the compatible image, `controller.replicas=1`, and `controller.leaderElection.enabled=true`. The same-version `--reuse-values` example above omits defaults for Lease settings missing from the old release.
 3. Confirm that the new Pod holds the Lease. If needed, re-enable taint writes at one replica and wait for the rollout to finish. Then change only `controller.replicas` to `2`.
 
 ### 4. Safe Uninstall
