@@ -47,3 +47,15 @@ API サーバーは解放時の `leaseDurationSeconds: 0` を拒否した。従�
   経過秒数を合否には使わない。旧実装の拒否と修正後の成功を同じ条件で比較する。
 - 既存の Rust 単体テストの期間期待値を実 API に合わせ、`bash scripts/check.sh`、
   Helm 起動テストと一時クラスタの HA 検証を通す。CI 設定・RBAC・公開物は変更しない。
+
+### M2 の実測とレビュー
+
+- 修正前は新 E2E が `Lease changed hands without an observed release` で失敗し、
+  終了する Pod のログにも HTTP 422 が残った。保持者を消して有効期間を維持した後は、
+  同じ 6 秒設定で 3 回連続して明示解放、交代、Taint の解除・再付与が成功した。
+- 設計レビューで指摘された停止順序を確認した。メインループは同期処理を
+  完了または中断してから `leader_stop_tx` を送り、Lease の解放処理を待つ。
+  Node 更新には resourceVersion を使う。通信断時のリクエスト期限は別課題とする。
+- Kubernetes v1.35.8 はスケジューラーのメッセージに Taint 名を含めない場合がある。
+  E2E では Pod の Unschedulable と対象 Taint を確認し、圧迫を解除すると同じ Pod が
+  対象ノードに配置されることまで確認する。

@@ -154,8 +154,8 @@ pub fn build_release_lease(existing: &Lease, identity: &str, now: Timestamp) -> 
     }
     let mut next = existing.clone();
     let mut next_spec = spec.clone();
+    // API サーバーは期間 0 を拒否する。保持者を空にすれば期間を待たずに引き継げる。
     next_spec.holder_identity = None;
-    next_spec.lease_duration_seconds = Some(0);
     next_spec.renew_time = Some(MicroTime(now));
     next.spec = Some(next_spec);
     Some(next)
@@ -409,7 +409,7 @@ mod tests {
         let released = build_release_lease(&existing, "pod-a", ts(1006)).unwrap();
         assert_eq!(released.metadata.resource_version.as_deref(), Some("9"));
         assert_eq!(released.spec.as_ref().unwrap().holder_identity, None);
-        assert_eq!(released.spec.as_ref().unwrap().lease_duration_seconds, Some(0));
+        assert_eq!(released.spec.as_ref().unwrap().lease_duration_seconds, Some(15));
 
         // 解放直後に pod-b が即時 Takeover できること
         let LeaseAction::Takeover(taken) = evaluate_lease(Some(&released), "l1", "mem-density", "pod-b", ts(1006), 15) else {

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `density-controller` が終了時に Lease の有効期間を 0 秒にして Kubernetes API に拒否される問題を修正。保持者を空にし、次の取得試行で引き継げるようにした。kind E2E でも明示解放と期限切れを区別する。
 - Helm でリーダー選出を有効にした場合、旧版（`0.1.0`）など `--leader-elect` 対応を確認できない controller の起動を止め、複数 Pod による Taint 更新を防止。
 
 ### Added
