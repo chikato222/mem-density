@@ -143,7 +143,8 @@ M1 の `tests/helm/test_controller_ha.py`（4 件）は、手元でしか実行�
 - `.harness/check.sh` の Helm 節の最後に追加した。PyYAML のある Python を `python3`、
   `/usr/bin/python3` の順に探し、なければ警告して飛ばす（CI が必ず実行する）。
 - 完了条件: `bash scripts/check.sh` が exit 0 で、出力に `Ran 4 tests` と `OK` が出る。
-  CI 上の実行は push 後でなければ確認できず、未確認。
+  CI 上の実行は確認済み（`workflow_dispatch`、run 50725703504、2026-12-21）。5 ジョブすべて成功し、
+  ステップ「Run Helm controller startup tests (HA image guard)」も通った。
 
 ## M5 — Autoscaler / Karpenter 連携の設計
 
