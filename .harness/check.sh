@@ -85,6 +85,20 @@ if command -v helm >/dev/null 2>&1; then
   grep -q 'system:serviceaccount:custom-ns:' <<<"$HELM_FULL"
   grep -q 'memdensity_slots_open == 0 and on() count(memdensity_node_slots) > 0' <<<"$HELM_FULL"
   grep -q 'kind: NetworkPolicy' <<<"$HELM_FULL"
+
+  # HA 起動チェック（リーダー選出に未対応のイメージで複数レプリカを起動させない）。PyYAML が要る
+  PY_YAML=""
+  for py in python3 /usr/bin/python3; do
+    if command -v "$py" >/dev/null 2>&1 && "$py" -c "import yaml" >/dev/null 2>&1; then
+      PY_YAML="$py"
+      break
+    fi
+  done
+  if [[ -n "$PY_YAML" ]]; then
+    "$PY_YAML" tests/helm/test_controller_ha.py
+  else
+    echo "WARN: PyYAML not found; skipping tests/helm/test_controller_ha.py (CI runs it)." >&2
+  fi
 else
   echo "WARN: helm not found; skipping Helm chart checks." >&2
 fi

@@ -134,3 +134,14 @@ Opus の最終レビューで残った課題。Lease の取得・更新の API �
   C は、取得は速く更新だけ遅い組も調べ、試行が収まる遅延では実際にリーダーになったことを確認する。
 - 未検証: 実クラスタでの遅延・無応答、Node 間の時計のずれ、イメージのビルド。
 
+## M4 — HA 起動チェックのテストを CI と検証ハーネスに接続する
+
+M1 の `tests/helm/test_controller_ha.py`（4 件）は、手元でしか実行されていなかった。
+
+- `.github/workflows/ci.yml` の Helm ジョブ（Helm と PyYAML を用意済み）に実行ステップを追加した。
+  ここでは PyYAML がなければジョブが失敗する。
+- `.harness/check.sh` の Helm 節の最後に追加した。PyYAML のある Python を `python3`、
+  `/usr/bin/python3` の順に探し、なければ警告して飛ばす（CI が必ず実行する）。
+- 完了条件: `bash scripts/check.sh` が exit 0 で、出力に `Ran 4 tests` と `OK` が出る。
+  CI 上の実行は push 後でなければ確認できず、未確認。
+
