@@ -18,6 +18,8 @@
 
 mod http;
 mod leader;
+#[cfg(test)]
+mod leader_acceptance;
 mod taint;
 mod ui;
 
