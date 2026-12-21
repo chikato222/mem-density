@@ -10,8 +10,9 @@ use k8s_openapi::jiff::{SignedDuration, Timestamp};
 use kube::api::{Api, PostParams};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 /// Leader Election の設定。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,27 +210,56 @@ async fn try_acquire_or_renew(api: &Api<Lease>, cfg: &LeaderConfig) -> StepOutco
 }
 
 /// シャットダウン時に自分が保持している Lease をベストエフォートで解放する（フェイルオーバー短縮）。
+///
+/// 保持者が自分でなければ何もしない。直前に中断した更新が遅れて反映され 409 になったときは、
+/// 読み直して 1 回だけやり直す。最大 8 秒かかり得るが、呼び出し側（main.rs）は 5 秒で待ちを
+/// 打ち切る。その場合は期限切れで引き継がれる。
 pub async fn release_lease(api: &Api<Lease>, cfg: &LeaderConfig) {
-    let Ok(Ok(Some(existing))) = tokio::time::timeout(Duration::from_secs(2), api.get_opt(&cfg.lease_name)).await else {
-        return;
-    };
-    let Some(released) = build_release_lease(&existing, &cfg.identity, Timestamp::now()) else {
-        return;
-    };
-    match tokio::time::timeout(Duration::from_secs(2), api.replace(&cfg.lease_name, &PostParams::default(), &released)).await {
-        Ok(Ok(_)) => {
-            println!("{}", serde_json::json!({ "leader_released": { "lease": cfg.lease_name, "identity": cfg.identity } }));
-        }
-        Ok(Err(e)) => {
-            eprintln!("{}", serde_json::json!({ "leader_error": { "op": "release", "lease": cfg.lease_name, "error": e.to_string() } }));
-        }
-        Err(_) => {
-            eprintln!("{}", serde_json::json!({ "leader_error": { "op": "release", "lease": cfg.lease_name, "error": "timeout" } }));
+    for _ in 0..2 {
+        let Ok(Ok(Some(existing))) = tokio::time::timeout(Duration::from_secs(2), api.get_opt(&cfg.lease_name)).await else {
+            return;
+        };
+        let Some(released) = build_release_lease(&existing, &cfg.identity, Timestamp::now()) else {
+            return;
+        };
+        match tokio::time::timeout(Duration::from_secs(2), api.replace(&cfg.lease_name, &PostParams::default(), &released)).await {
+            Ok(Ok(_)) => {
+                println!("{}", serde_json::json!({ "leader_released": { "lease": cfg.lease_name, "identity": cfg.identity } }));
+                return;
+            }
+            Ok(Err(kube::Error::Api(ae))) if ae.code == 409 => continue,
+            Ok(Err(e)) => {
+                eprintln!("{}", serde_json::json!({ "leader_error": { "op": "release", "lease": cfg.lease_name, "error": e.to_string() } }));
+                return;
+            }
+            Err(_) => {
+                eprintln!("{}", serde_json::json!({ "leader_error": { "op": "release", "lease": cfg.lease_name, "error": "timeout" } }));
+                return;
+            }
         }
     }
 }
 
+/// リーダーが書き込みを止める期限（最後に成功した試行の開始からの時間）。有効期間の 2/3。
+///
+/// 他の Pod が引き継げるのは「サーバー記録の更新時刻 + 有効期間」以降で、更新時刻は試行開始より
+/// 後に採られる。試行開始から有効期間より前に降格すれば、Lease 上の競合は起きない。残りの 1/3 は、
+/// 降格の直前に送った書き込みリクエストが API サーバーへ届くまでの余裕にあてる。前提は、ノード間の
+/// 時計が合っていること、送信済みの書き込みが余裕内に反映されること、プロセスが止まらないこと。
+pub fn renew_deadline(lease_dur: Duration) -> Duration {
+    lease_dur * 2 / 3
+}
+
+fn demote(cfg: &LeaderConfig, flag: &AtomicBool, tx: &watch::Sender<bool>, reason: &str) {
+    flag.store(false, Ordering::SeqCst);
+    let _ = tx.send(false);
+    println!("{}", serde_json::json!({ "leader_lost": { "lease": cfg.lease_name, "identity": cfg.identity, "reason": reason } }));
+}
+
 /// バックグラウンドで Lease の取得・更新を続け、`is_leader` と watch チャネルを更新する。
+///
+/// 試行は開始時刻で数える。リーダーは、最後に成功した試行の開始から `renew_deadline` までに次の
+/// 成功がなければ、API が遅くても無応答でも降格する（試行にも同じ期限を課す）。
 pub async fn run_leader_loop(
     api: Api<Lease>,
     cfg: LeaderConfig,
@@ -238,60 +268,96 @@ pub async fn run_leader_loop(
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let lease_dur = Duration::from_secs(u64::try_from(cfg.lease_duration_s.max(5)).unwrap_or(15));
-    // client-go と同じく leaseDuration / 3（最小 1 秒）で更新・待機する
+    let deadline = renew_deadline(lease_dur);
+    // client-go と同じく leaseDuration / 3（最小 1 秒）ごとに試行を始める（試行時間を含む）
     let retry_period = Duration::from_secs((lease_dur.as_secs() / 3).max(1));
-    let mut last_renewed: Option<Instant> = None;
+    // 失敗した試行の次は周期の半分で再試行する。降格期限（2/3）までに少なくとも 1 回（既定の 15 秒
+    // では 2 回）やり直せるようにして、すぐ返る失敗が 1 回あっても降格しないようにする
+    let fail_retry = Duration::from_secs((retry_period.as_secs() / 2).max(1));
+    // 最後に成功した試行の開始時刻。リーダーである間だけ持つ
+    let mut last_ok_start: Option<Instant> = None;
     let mut currently_leader = false;
+    let mut next_attempt = Instant::now();
 
-    loop {
+    'main: loop {
         if *shutdown_rx.borrow() {
             break;
         }
-        match try_acquire_or_renew(&api, &cfg).await {
-            StepOutcome::Acquired | StepOutcome::Renewed => {
-                last_renewed = Some(Instant::now());
-                if !currently_leader {
-                    currently_leader = true;
-                    is_leader_flag.store(true, Ordering::SeqCst);
-                    let _ = leader_tx.send(true);
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "leader_acquired": {
-                                "lease": cfg.lease_name,
-                                "namespace": cfg.lease_namespace,
-                                "identity": cfg.identity,
-                                "leaseDurationSeconds": cfg.lease_duration_s,
-                            }
-                        })
-                    );
-                }
-            }
-            StepOutcome::Standby => {
-                last_renewed = None;
-                if currently_leader {
-                    currently_leader = false;
-                    is_leader_flag.store(false, Ordering::SeqCst);
-                    let _ = leader_tx.send(false);
-                    println!("{}", serde_json::json!({ "leader_lost": { "lease": cfg.lease_name, "identity": cfg.identity, "reason": "standby" } }));
-                }
-            }
-            StepOutcome::TransientError => {
-                // 更新失敗が Lease 期限に達したらスプリットブレイン防止のため即座に降格する
-                if currently_leader && last_renewed.is_none_or(|t| t.elapsed() >= lease_dur) {
-                    currently_leader = false;
-                    last_renewed = None;
-                    is_leader_flag.store(false, Ordering::SeqCst);
-                    let _ = leader_tx.send(false);
-                    println!("{}", serde_json::json!({ "leader_lost": { "lease": cfg.lease_name, "identity": cfg.identity, "reason": "renew-expired" } }));
-                }
-            }
+        if currently_leader && last_ok_start.is_none_or(|s| Instant::now() >= s + deadline) {
+            currently_leader = false;
+            last_ok_start = None;
+            demote(&cfg, &is_leader_flag, &leader_tx, "renew-expired");
         }
 
+        if Instant::now() >= next_attempt {
+            let attempt_start = Instant::now();
+            next_attempt = attempt_start + retry_period;
+            // リーダーは前回の成功から数えた期限まで、それ以外も 1 試行に期限を課す
+            let limit = match last_ok_start {
+                Some(s) if currently_leader => (s + deadline).saturating_duration_since(attempt_start),
+                _ => deadline,
+            };
+            let outcome = tokio::select! {
+                biased;
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        break 'main;
+                    }
+                    continue 'main;
+                }
+                res = tokio::time::timeout(limit, try_acquire_or_renew(&api, &cfg)) => match res {
+                    Ok(o) => o,
+                    Err(_) => {
+                        eprintln!("{}", serde_json::json!({ "leader_error": { "op": "attempt", "lease": cfg.lease_name, "error": "timeout" } }));
+                        StepOutcome::TransientError
+                    }
+                },
+            };
+            // 期限を過ぎてから届いた成功では、リーダーにならない（サーバー側の期限に余裕がない）
+            let in_time = Instant::now() < attempt_start + deadline;
+            match outcome {
+                StepOutcome::Acquired | StepOutcome::Renewed if in_time => {
+                    last_ok_start = Some(attempt_start);
+                    if !currently_leader {
+                        currently_leader = true;
+                        is_leader_flag.store(true, Ordering::SeqCst);
+                        let _ = leader_tx.send(true);
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "leader_acquired": {
+                                    "lease": cfg.lease_name,
+                                    "namespace": cfg.lease_namespace,
+                                    "identity": cfg.identity,
+                                    "leaseDurationSeconds": cfg.lease_duration_s,
+                                }
+                            })
+                        );
+                    }
+                }
+                StepOutcome::Standby => {
+                    last_ok_start = None;
+                    if currently_leader {
+                        currently_leader = false;
+                        demote(&cfg, &is_leader_flag, &leader_tx, "standby");
+                    }
+                }
+                // 失敗・期限切れの成功。早めに再試行する。降格は次の周回の先頭で、期限に達していれば行う
+                _ => next_attempt = attempt_start + fail_retry,
+            }
+            // 試行が周期より長引いたときは、待たずに次を始める
+            next_attempt = next_attempt.max(Instant::now());
+        }
+
+        // 次の試行か、リーダーの降格期限の早いほうまで待つ
+        let wake = match last_ok_start {
+            Some(s) if currently_leader => next_attempt.min(s + deadline),
+            _ => next_attempt,
+        };
         tokio::select! {
-            _ = tokio::time::sleep(retry_period) => {}
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            _ = tokio::time::sleep_until(wake) => {}
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
             }
@@ -301,8 +367,9 @@ pub async fn run_leader_loop(
     if currently_leader {
         is_leader_flag.store(false, Ordering::SeqCst);
         let _ = leader_tx.send(false);
-        release_lease(&api, &cfg).await;
     }
+    // 実行中の試行を捨てたため、サーバーだけ自分が保持者になっていることがある。保持者が自分なら解放する
+    release_lease(&api, &cfg).await;
 }
 
 #[cfg(test)]
