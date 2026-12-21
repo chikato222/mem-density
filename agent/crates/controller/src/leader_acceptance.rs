@@ -438,3 +438,27 @@ async fn d_shutdown_releases_lease() {
     assert_eq!(holder, None, "解放後の保持者は空");
     assert!(!h.flag.load(Ordering::SeqCst));
 }
+
+/// E4: 降格直後の終了では解放しない（降格前に送った書き込みが届くまで、他の Pod に引き継がせない）。
+/// 余裕（有効期間 − 降格期限 = 5 秒）が過ぎたあとの終了では解放する。
+#[tokio::test(start_paused = true)]
+async fn e_shutdown_right_after_demotion_keeps_lease_until_margin_passes() {
+    for (shutdown_at_s, expected) in [(16, Some("pod-a")), (21, None)] {
+        // 2 回成功（t=0, 5）、3・4 回目は無応答（t=15 に降格）、5 回目は終了時の解放
+        let h = Harness::start(vec![
+            step(0, Outcome::Ok),
+            step(0, Outcome::Ok),
+            step(0, Outcome::Hang),
+            step(0, Outcome::Hang),
+            step(0, Outcome::Ok),
+        ]);
+        sleep(Duration::from_secs(shutdown_at_s)).await;
+        assert_eq!(h.first_demotion(), Some(h.t0 + Duration::from_secs(15)), "前提: t=15 に降格");
+        let state = h.state.clone();
+        h.shutdown_tx.send(true).unwrap();
+        let handle = h.handle;
+        tokio::time::timeout(Duration::from_secs(5), handle).await.expect("終了で止まること").unwrap();
+        let got = state.lock().unwrap().lease.as_ref().and_then(|l| l.spec.as_ref()).and_then(|s| s.holder_identity.clone());
+        assert_eq!(got.as_deref(), expected, "t={shutdown_at_s} 秒で終了");
+    }
+}

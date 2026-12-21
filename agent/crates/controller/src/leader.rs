@@ -277,6 +277,8 @@ pub async fn run_leader_loop(
     // 最後に成功した試行の開始時刻。リーダーである間だけ持つ
     let mut last_ok_start: Option<Instant> = None;
     let mut currently_leader = false;
+    // 降格した時刻。取り直すまで持つ（終了時に解放してよいかの判断に使う）
+    let mut demoted_at: Option<Instant> = None;
     let mut next_attempt = Instant::now();
 
     'main: loop {
@@ -286,6 +288,7 @@ pub async fn run_leader_loop(
         if currently_leader && last_ok_start.is_none_or(|s| Instant::now() >= s + deadline) {
             currently_leader = false;
             last_ok_start = None;
+            demoted_at = Some(Instant::now());
             demote(&cfg, &is_leader_flag, &leader_tx, "renew-expired");
         }
 
@@ -318,6 +321,7 @@ pub async fn run_leader_loop(
             match outcome {
                 StepOutcome::Acquired | StepOutcome::Renewed if in_time => {
                     last_ok_start = Some(attempt_start);
+                    demoted_at = None;
                     if !currently_leader {
                         currently_leader = true;
                         is_leader_flag.store(true, Ordering::SeqCst);
@@ -339,6 +343,7 @@ pub async fn run_leader_loop(
                     last_ok_start = None;
                     if currently_leader {
                         currently_leader = false;
+                        demoted_at = Some(Instant::now());
                         demote(&cfg, &is_leader_flag, &leader_tx, "standby");
                     }
                 }
@@ -367,6 +372,10 @@ pub async fn run_leader_loop(
     if currently_leader {
         is_leader_flag.store(false, Ordering::SeqCst);
         let _ = leader_tx.send(false);
+    }
+    // 降格の直後は解放しない。降格前に送った書き込みがまだ届き得るので、期限切れまで引き継がせない
+    if demoted_at.is_some_and(|t| Instant::now() < t + (lease_dur - deadline)) {
+        return;
     }
     // 実行中の試行を捨てたため、サーバーだけ自分が保持者になっていることがある。保持者が自分なら解放する
     release_lease(&api, &cfg).await;
