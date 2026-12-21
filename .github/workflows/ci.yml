@@ -90,6 +90,9 @@ jobs:
             --set memd.enabled=false \
             --set controller.enabled=false
 
+      - name: Run Helm controller startup tests (HA image guard)
+        run: python3 tests/helm/test_controller_ha.py
+
       - name: Validate rendered YAML & CRD parity
         run: |
           WORK_DIR="$(mktemp -d)"

@@ -65,6 +65,11 @@ print("present" if found else "absent")
   return 1
 }
 
+relieve_worker_pressure() {
+  local node="$1"
+  kubectl patch nodememoryreport "$node" --type=merge -p "{\"spec\":{\"observedAt\":$(date +%s),\"memAvailableBytes\":2000000000,\"swapFreeBytes\":3000000000,\"nodePsiSome\":0.1,\"nodePsiFull\":0.0,\"pods\":10}}" >/dev/null
+}
+
 apply_three_node_reports() {
   local now
   now="$(date +%s)"
@@ -248,16 +253,24 @@ spec:
       image: ${PAUSE_IMG}
 EOF
 
-sleep 4
+# Scheduler message text varies by Kubernetes version. Check the scheduling
+# condition, then prove the same Pod can run on W3 once pressure subsides.
+kubectl -n "$NAMESPACE" wait pod/blocked-on-full-node --timeout=30s \
+  --for='jsonpath={.status.conditions[?(@.type=="PodScheduled")].reason}=Unschedulable'
 POD_PHASE="$(kubectl -n "$NAMESPACE" get pod blocked-on-full-node -o jsonpath='{.status.phase}')"
-POD_MSG="$(kubectl -n "$NAMESPACE" get pod blocked-on-full-node -o jsonpath='{.status.conditions[?(@.type=="PodScheduled")].message}')"
-if [[ "$POD_PHASE" != "Pending" ]] || ! grep -q 'mem-density.io/memory-full' <<<"$POD_MSG"; then
-  echo "ERROR: Expected blocked-on-full-node to remain Pending due to memory-full taint (phase=${POD_PHASE}, msg=${POD_MSG})" >&2
+if [[ "$POD_PHASE" != "Pending" ]]; then
   kubectl -n "$NAMESPACE" describe pod blocked-on-full-node >&2
   exit 1
 fi
+wait_for_taint_state "$W3" "present"
+relieve_worker_pressure "$W3"
+wait_for_taint_state "$W3" "absent"
+kubectl -n "$NAMESPACE" wait pod/blocked-on-full-node --for=condition=PodScheduled --timeout=60s
+test "$(kubectl -n "$NAMESPACE" get pod blocked-on-full-node -o jsonpath='{.spec.nodeName}')" = "$W3"
 kubectl -n "$NAMESPACE" delete pod blocked-on-full-node --wait=false
-echo "  -> Verified kube-scheduler blocked Pod on tainted node ${W3} (${POD_MSG})."
+apply_three_node_reports
+wait_for_taint_state "$W3" "present"
+echo "  -> Verified kube-scheduler held the Pod until the taint was removed from ${W3}."
 
 echo "==> [E2E 4/7] ValidatingAdmissionPolicy self-node isolation (Kubernetes v1.32+ node-name token claim)"
 kubectl get validatingadmissionpolicy "${RELEASE}-nmr-self-node-only" >/dev/null
@@ -372,7 +385,9 @@ echo "  -> Initial leader acquired Lease: ${LEADER_1}"
 apply_three_node_reports
 wait_for_taint_state "$W3" "present"
 
-# Terminate active leader pod and verify standby replica takes over cleanly
+# Replay from just before deletion so a brief holderless Lease cannot be missed by polling.
+LEASE_RV="$(kubectl -n "$NAMESPACE" get lease "${RELEASE}-controller-leader" -o jsonpath='{.metadata.resourceVersion}')"
+test -n "$LEASE_RV"
 kubectl -n "$NAMESPACE" delete pod "$LEADER_1" --wait=false
 LEADER_2=""
 TRANSITIONS="0"
@@ -391,10 +406,29 @@ if [[ -z "$LEADER_2" ]]; then
   kubectl -n "$NAMESPACE" get pods >&2 || true
   exit 1
 fi
+# Expiry alone also causes failover. Require an explicit release before the new holder.
+kubectl get --raw "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?watch=true&resourceVersion=${LEASE_RV}&fieldSelector=metadata.name%3D${RELEASE}-controller-leader&timeoutSeconds=3" |
+  python3 -c '
+import json, sys
+old, new = sys.argv[1:]
+released = False
+for line in sys.stdin.readlines():
+    event = json.loads(line)
+    if event["type"] != "MODIFIED":
+        continue
+    holder = event["object"]["spec"].get("holderIdentity")
+    if holder and holder != old:
+        if holder != new or not released:
+            sys.exit("ERROR: Lease changed hands without an observed release")
+        break
+    released = not holder
+else:
+    sys.exit("ERROR: New holder missing from Lease watch")
+' "$LEADER_1" "$LEADER_2"
 echo "  -> Failover succeeded: ${LEADER_1} -> ${LEADER_2} (leaseTransitions=${TRANSITIONS})"
 
 # Prove new leader actively reconciles taints in both directions (remove -> re-add)
-kubectl patch nodememoryreport "$W3" --type=merge -p "{\"spec\":{\"observedAt\":$(date +%s),\"memAvailableBytes\":2000000000,\"swapFreeBytes\":3000000000,\"nodePsiSome\":0.1,\"nodePsiFull\":0.0,\"pods\":10}}" >/dev/null
+relieve_worker_pressure "$W3"
 wait_for_taint_state "$W3" "absent"
 apply_three_node_reports
 wait_for_taint_state "$W3" "present"

@@ -91,13 +91,23 @@ helm upgrade mem-density oci://ghcr.io/chikato222/charts/mem-density \
   --set networkPolicy.enabled=true
 ```
 
-- `controller.applyTaints=true`：満員ノードへの `mem-density.io/memory-full:NoSchedule` Taint 付与・解除および `nodes` RBAC を有効化（複数レプリカ HA 構成にする場合は `--set controller.replicas=2 --set controller.leaderElection.enabled=true` を指定してください）。
+- `controller.applyTaints=true` で満員ノードへの `mem-density.io/memory-full:NoSchedule` Taint 付与・解除と `nodes` RBAC を有効にします。公開版 `0.1.0` では controller を 1 レプリカで運用してください。
   - Taint 付与を後からオフへ戻す（`helm upgrade --set controller.applyTaints=false`）と、`post-upgrade` フックが残存 Taint を自動解除します。GitOps（ArgoCD / Flux 等で Helm `lookup` が無効）の場合は `--set controller.clearTaintsOnUpgrade=true` を一時指定するか、手動で `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-` を実行してください。なお `helm rollback` で戻した場合は `post-upgrade` フックが動かないため、rollback 後に手動で `kubectl taint nodes --all mem-density.io/memory-full:NoSchedule-` を実行してください。
 - `vap.enabled=true`：Kubernetes v1.32+ の SA トークン `node-name` クレームを用い、`memd` が自ノード以外の `NodeMemoryReport` を更新できないよう強制（v1.32 未満では有効にしないでください）。
 - `networkPolicy.enabled=true`：ポート `8080` への Ingress を許可元（Prometheus 名前空間等、k3s の場合は `networkPolicy.controlPlaneCidrs`）に制限。
 - **CRD に関する注意**：Helm の仕様上 `charts/mem-density/crds/` は `helm upgrade` で自動更新されません。CRD が更新された版へ上げる際は事前に `kubectl apply -f deploy/crd-nodememoryreport.json` を実行してください。
 - **Scheduler Extender 連携（任意）**：[deploy/scheduler-extender-config.yaml](deploy/scheduler-extender-config.yaml) と [ADR-0017](docs/adr/0017-scheduler-extender-score.md) を参照し、Service ClusterIP を指定してください。
 - **監視アセット単体**：Prometheus Operator 向けに [grafana-dashboard.json](deploy/monitoring/grafana-dashboard.json) と [prometheus-rules.yaml](deploy/monitoring/prometheus-rules.yaml) を同梱しています。
+
+#### 開発版でリーダー選出を試す場合
+
+ローカルチャートの既定イメージ `0.1.0` はリーダー選出に対応していません。このソースからビルドした controller を `controller.image.repository` と `controller.image.tag` で指定してください。選出を有効にすると、Pod はイメージの ENTRYPOINT を使わず、`/bin/sh` から PATH 上の `density-controller --help` を実行します。コマンドが失敗するか `[--leader-elect]` が見つからない場合、Helm の描画は成功しても Pod は起動に失敗し、Taint を更新しません。
+
+既存の構成では、イメージの変更と増台を同時に行うと旧版の Pod が増えるおそれがあります。起動チェックは新しい Pod にだけ適用されます。
+
+1. 旧版で Taint 制御中、または非対応の `0.1.0` イメージで選出を有効にしている場合は、`controller.replicas=1`、`controller.applyTaints=false`、`controller.leaderElection.enabled=false` を同時に指定します。旧 Pod の終了と Taint の解除を確認してください。この間は満員ノードへの配置抑止が解除されます。
+2. Helm 3.14 以降でローカルチャートへ更新します。`helm upgrade` で `--reset-then-reuse-values --wait` を使い、対応イメージ、`controller.replicas=1`、`controller.leaderElection.enabled=true` を指定します。上の同一バージョン用の `--reuse-values` では、旧版にない Lease 設定の既定値が引き継がれません。
+3. 新 Pod が Lease を取得したことを確認し、必要なら 1 台のまま Taint 制御を再開します。更新の完了を待ち、最後に `controller.replicas=2` だけを変更します。
 
 ### 4. 安全なアンインストール
 
@@ -120,7 +130,7 @@ helm uninstall mem-density --namespace mem-density
 ## 現在の制限事項・既知の前提（v0.1.0）
 
 - **実測検証の範囲**：ここまでの実機 E2E 検証は主に単一ノード k3s VM（Hetzner CX23: RAM 4GB / swap 4GB / `LimitedSwap`）と合成ベンチマーク（均一・混合負荷）で実施しています。複数ノードでの Scheduler Extender 実配置 E2E・Helm Chart の実クラスタ E2E・実ワークロード（AI エージェント実体等）での再評価は後続（P1）課題です。
-- **HA 構成（Leader Election）**：`controller.applyTaints=true` で `controller.replicas >= 2` を使う場合は、`--set controller.leaderElection.enabled=true`（`coordination.k8s.io/v1` Lease）を有効にしてください（未指定時は Helm テンプレート検証で拒否されます）。
+- **HA 構成**は開発版の機能です。公開済みの OCI チャートと controller イメージ `0.1.0` はリーダー選出に対応していません。
 - **`memd` の特権要件**：`/host/cgroup` の `memory.reclaim` / `memory.swap.max` を操作するため `privileged: true` が必要です。Kubernetes v1.32+ 環境では `--set vap.enabled=true` で自ノード以外の `NodeMemoryReport` 書き込みを拒否することを推奨します。
 - **Kubernetes / カーネル前提**：Linux cgroup v2 および kubelet `NodeSwap`（`LimitedSwap`）と有効な swap が必須です。
 

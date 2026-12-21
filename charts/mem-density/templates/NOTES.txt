@@ -7,8 +7,13 @@ mem-density {{ .Chart.AppVersion }} が名前空間 {{ .Release.Namespace }} に
    curl -s http://localhost:{{ .Values.controller.port }}/summary | jq
 
 2. controller の Taint 制御モード（Node Taint の付与）：
+{{- if .Values.controller.leaderElection.enabled }}
+   - リーダー選出に対応しないイメージ（0.1.0 など）では起動できません。Pod の状態と Lease の保持者を確認してください。
+     kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=controller
+     kubectl -n {{ .Release.Namespace }} get lease {{ include "mem-density.leaderLeaseName" . }}
+{{- end }}
 {{- if .Values.controller.applyTaints }}
-   - ACTIVE（--apply-taints 有効）：満員ノードへ mem-density.io/memory-full:NoSchedule を付与中
+   - ACTIVE（--apply-taints 有効）：満員ノードへ mem-density.io/memory-full:NoSchedule を付与する設定です
 {{- if .Values.controller.clearTaintsOnUninstall }}
    - helm uninstall 時は post-delete hook、applyTaints=false への upgrade 時は post-upgrade hook（{{ include "mem-density.fullname" . }}-clear-taints）が満員 Taint を自動解除します
    - GitOps 環境で無効化する場合は --set controller.clearTaintsOnUpgrade=true を併用するか、事前に kubectl taint nodes --all mem-density.io/memory-full:NoSchedule- を実行してください
